@@ -3949,8 +3949,13 @@ void virtual_init(void)
         address_space_limit = min( address_space_limit, host_addr_space_limit );
         user_space_limit = min( user_space_limit, address_space_limit );
         working_set_limit = min( working_set_limit, user_space_limit );
-        TRACE( "box64/emu compat: initial address space limit %p (host %p)\n",
-               address_space_limit, host_addr_space_limit );
+        /* Reported at warn level on purpose: the whole 32-bit emulation setup depends on this
+         * detection, and it is the first thing to check when a wow64 application misbehaves.
+         * No environment variable is needed, detection is automatic. */
+        WARN( "box64/emu compat: initial address space limit %p (host %p)\n",
+              address_space_limit, host_addr_space_limit );
+        if ((ULONG_PTR)host_addr_space_limit < limit_2g)
+            WARN( "box64/emu compat: host address space below 2G, 32-bit applications may fail to load\n" );
     }
 
     kernel_writewatch_init();
@@ -5453,8 +5458,14 @@ void virtual_set_large_address_space(void)
         else if (is_large_address_aware())
         {
             user_space_wow_limit = limit_4g - 1;
-            /* reserve space for top-down allocations; some apps break if the entire high 2G is available */
-            reserve_area( (void *)0xfff00000, (void *)0xffff0000 );
+            /* reserve space for top-down allocations; some apps break if the entire high 2G is available.
+             * An x86 emulator sharing our address space may not be able to reach the top of the 4G
+             * range at all, in which case reserving it would only hand out unusable addresses. */
+            if ((ULONG_PTR)address_space_limit >= limit_4g)
+                reserve_area( (void *)0xfff00000, (void *)0xffff0000 );
+            else
+                WARN( "emu compat: not reserving high 32-bit area, address space limited to %p\n",
+                      address_space_limit );
         }
         else user_space_wow_limit = limit_2g - 1;
     }
@@ -5464,6 +5475,20 @@ void virtual_set_large_address_space(void)
         free_reserved_memory( (char *)0x80000000, address_space_limit );
     }
     user_space_limit = working_set_limit = address_space_limit;
+
+    /* The 32-bit limit is computed from the Windows constants above, but an x86 emulator
+     * sharing our address space (box64/box86/FEX/qemu) can only address part of it.  Keep the
+     * 32-bit view inside the space we actually own, otherwise wow64 images and 32-bit
+     * allocations can land above what the emulator can reach, and wow64cpu then refuses to
+     * initialize ("loaded above 4G") or the app dies on its first access.  This is applied
+     * unconditionally: no environment variable is needed to enable it. */
+    if (user_space_wow_limit > (ULONG_PTR)user_space_limit)
+    {
+        if (wine_emulator_detected())
+            WARN( "emu compat: clamping 32-bit limit %p to address space limit %p\n",
+                  (void *)user_space_wow_limit, user_space_limit );
+        user_space_wow_limit = (ULONG_PTR)user_space_limit;
+    }
 }
 
 

@@ -316,7 +316,7 @@ NTSTATUS WINAPI BTCpuProcessInit(void)
 
     if ((ULONG_PTR)syscall_32to64 >> 32)
     {
-        ERR( "wow64cpu loaded above 4G, disabling\n" );
+        ERR( "wow64cpu loaded above 4G (%p), disabling\n", syscall_32to64 );
         return STATUS_INVALID_ADDRESS;
     }
 
@@ -335,6 +335,15 @@ NTSTATUS WINAPI BTCpuProcessInit(void)
     RtlWow64GetThreadContext( GetCurrentThread(), &context_i386 );
     cs32_sel = context_i386.SegCs;
     ss32_sel = context_i386.SegSs;
+
+    /* The 32->64 thunks below build a far jump using cs64_sel, and BTCpuSimulate later runs the
+     * 32-bit code with cs32_sel/ss32_sel.  An x86 emulator sharing our address space (box64 and
+     * friends) may implement a simplified segment model and hand back unexpected selectors; the
+     * resulting jump goes to a bogus address and the process dies with no useful diagnostics.
+     * Report it instead of failing silently. */
+    if (cs32_sel != 0x23 || ss32_sel != 0x2b)
+        WARN( "unexpected 32-bit selectors cs=%04x ss=%04x, emulator segment model broken?\n",
+              cs32_sel, ss32_sel );
 
     thunk->syscall_thunk.ljmp  = 0xff;
     thunk->syscall_thunk.modrm = 0x2d;

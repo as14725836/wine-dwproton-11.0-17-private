@@ -1,0 +1,179 @@
+name: Portable loader and WoW64 regression tests
+
+on:
+  workflow_dispatch:
+  pull_request:
+    branches:
+      - master
+      - upgrade/dwproton-11.0-17
+
+permissions:
+  contents: read
+
+jobs:
+  wine:
+    name: Native Ubuntu x86_64 new-WoW64
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    outputs:
+      portable-ready: ${{ steps.portable-ready.outputs.ready }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Check out the exact tested commit
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 1
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Check the runner and runner failure propagation
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = x86_64
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          python tools/compat-tests/test_runner.py
+
+      - name: Install native and dual-PE build dependencies
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y \
+            build-essential autoconf bison flex pkg-config \
+            gcc-mingw-w64-i686 gcc-mingw-w64-x86-64 \
+            g++-mingw-w64-i686 g++-mingw-w64-x86-64 \
+            libx11-dev libxext-dev libxrender-dev libxi-dev \
+            libxrandr-dev libxcursor-dev libxfixes-dev libxinerama-dev \
+            libfreetype-dev libfontconfig-dev libgnutls28-dev libunwind-dev \
+            xvfb xauth
+
+      - name: Configure a native new-WoW64 test build
+        run: |
+          set -euo pipefail
+          mkdir -p compat-logs/build build-compat
+          ./autogen.sh 2>&1 | tee compat-logs/build/autogen.log
+          cd build-compat
+          ../configure \
+            --enable-win64 \
+            --enable-archs=i386,x86_64 \
+            --enable-tests \
+            --disable-winetest \
+            --disable-win16 \
+            --with-x \
+            --without-wayland \
+            2>&1 | tee ../compat-logs/build/configure.log
+
+      - name: Build the complete native runtime and both PE architectures
+        run: |
+          set -euo pipefail
+          # Full 'all' is intentional: hand-picked runtime DLLs miss transitive
+          # imports and auxiliary programs required by the loader tests.
+          make -C build-compat -j"$(nproc)" 2>&1 | tee compat-logs/build/build.log
+          make -C build-compat -j"$(nproc)" \
+            dlls/kernel32/tests/i386-windows/kernel32_test.exe \
+            dlls/kernel32/tests/x86_64-windows/kernel32_test.exe \
+            dlls/ntdll/tests/i386-windows/ntdll_test.exe \
+            dlls/ntdll/tests/x86_64-windows/ntdll_test.exe \
+            2>&1 | tee compat-logs/build/pe-targets.log
+          test -x build-compat/wine
+          test -x build-compat/server/wineserver
+          file build-compat/tools/wine/wine build-compat/dlls/ntdll/ntdll.so \
+            2>&1 | tee compat-logs/build/native-files.log
+          python tools/compat-tests/runner.py stage \
+            --build-dir build-compat --artifacts compat-portable \
+            --source-sha "$GITHUB_SHA"
+
+      # Publish before runtime suites, so a Wine regression does not suppress
+      # the independent native Windows reference run of these exact binaries.
+      - name: Upload the shared portable PE artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: compat-portable-pe-${{ github.run_id }}-${{ github.run_attempt }}
+          path: compat-portable/
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Mark the portable artifacts available
+        id: portable-ready
+        run: echo 'ready=true' >> "$GITHUB_OUTPUT"
+
+      - name: Run five suites for each PE architecture under Xvfb
+        run: |
+          set -euo pipefail
+          xvfb-run --auto-servernum --server-args='-screen 0 1280x1024x24 -nolisten tcp' \
+            python tools/compat-tests/runner.py run \
+              --mode wine --build-dir build-compat \
+              --artifacts compat-portable --output compat-logs/wine \
+              --suite-timeout 300 --setup-timeout 90 --source-sha "$GITHUB_SHA"
+
+      - name: Upload build and Wine evidence even on failure
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: compat-wine-evidence-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            compat-logs/**/*.log
+            compat-logs/**/results.json
+            build-compat/config.log
+            compat-portable/manifest.json
+          if-no-files-found: warn
+          retention-days: 14
+
+  windows-reference:
+    name: Windows reference using the identical portable PEs
+    needs: wine
+    if: ${{ !cancelled() && needs.wine.outputs.portable-ready == 'true' }}
+    runs-on: windows-2022
+    timeout-minutes: 70
+    steps:
+      - name: Check out the exact tested commit
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 1
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          architecture: x64
+
+      - name: Download the PE artifacts produced by the native Wine build
+        uses: actions/download-artifact@v4
+        with:
+          name: compat-portable-pe-${{ github.run_id }}-${{ github.run_attempt }}
+          path: compat-portable
+
+      - name: Check runner failure propagation on Windows
+        shell: pwsh
+        run: |
+          if ((git rev-parse HEAD) -ne $env:GITHUB_SHA) { throw 'Checkout commit mismatch' }
+          python tools/compat-tests/test_runner.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Run both architectures against native Windows DLLs
+        shell: pwsh
+        run: |
+          python tools/compat-tests/runner.py run `
+            --mode windows --artifacts compat-portable --output compat-logs/windows `
+            --suite-timeout 300 --source-sha $env:GITHUB_SHA
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Upload Windows reference evidence even on failure
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: compat-windows-evidence-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            compat-logs/**/*.log
+            compat-logs/**/results.json
+            compat-portable/manifest.json
+          if-no-files-found: warn
+          retention-days: 14

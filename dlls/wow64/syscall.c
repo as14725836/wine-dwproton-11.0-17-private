@@ -705,13 +705,27 @@ NTSTATUS WINAPI wow64_NtWow64IsProcessorFeaturePresent( UINT *args )
 
 
 /**********************************************************************
+ *           get_cpu_entry
+ */
+static ULONG get_cpu_entry( const char *name, void *entry )
+{
+    if (!entry || (ULONG_PTR)entry >> 32)
+    {
+        ERR( "%s returned an invalid 32-bit entry point %p\n", name, entry );
+        RtlRaiseStatus( STATUS_INVALID_ADDRESS );
+    }
+    return PtrToUlong( entry );
+}
+
+
+/**********************************************************************
  *           init_image_mapping
  */
 void init_image_mapping( HMODULE module )
 {
     ULONG *ptr = RtlFindExportedRoutineByName( module, "Wow64Transition" );
 
-    if (ptr) *ptr = PtrToUlong( pBTCpuGetBopCode() );
+    if (ptr) *ptr = get_cpu_entry( "BTCpuGetBopCode", pBTCpuGetBopCode() );
 }
 
 
@@ -827,6 +841,8 @@ static DWORD WINAPI process_init( RTL_RUN_ONCE *once, void *param, void **contex
     UNICODE_STRING str = RTL_CONSTANT_STRING( L"ntdll.dll" );
     SYSTEM_BASIC_INFORMATION info;
     ULONG *p__wine_syscall_dispatcher, *p__wine_unix_call_dispatcher;
+    ULONG syscall_entry, unix_entry;
+    NTSTATUS status;
     const SYSTEM_SERVICE_TABLE *psdwhwin32;
 
     RtlWow64GetProcessMachines( GetCurrentProcess(), &current_machine, &native_machine );
@@ -871,29 +887,40 @@ static DWORD WINAPI process_init( RTL_RUN_ONCE *once, void *param, void **contex
     GET_PTR( BTCpuThreadTerm );
     GET_PTR( __wine_get_unix_opcode );
 
+    if (!pBTCpuGetBopCode || !pBTCpuGetContext || !pBTCpuProcessInit ||
+        !pBTCpuSetContext || !pBTCpuSimulate || !p__wine_get_unix_opcode)
+    {
+        ERR( "CPU backend is missing required entry points\n" );
+        RtlRaiseStatus( STATUS_ENTRYPOINT_NOT_FOUND );
+    }
+
     module = load_64bit_module( L"wow64win.dll" );
     GET_PTR( sdwhwin32 );
     syscall_tables[1] = *psdwhwin32;
 
     pBTCpuProcessInit();
-
-    module = (HMODULE)(ULONG_PTR)pLdrSystemDllInitBlock->ntdll_handle;
-    init_image_mapping( module );
-    GET_PTR( KiRaiseUserExceptionDispatcher );
-    GET_PTR( __wine_syscall_dispatcher );
-    GET_PTR( __wine_unix_call_dispatcher );
-
-    *p__wine_syscall_dispatcher = PtrToUlong( pBTCpuGetBopCode() );
-    *p__wine_unix_call_dispatcher = PtrToUlong( p__wine_get_unix_opcode() );
-
-    if (wow64info->CpuFlags & WOW64_CPUFLAGS_SOFTWARE) create_cross_process_work_list( wow64info );
+    syscall_entry = get_cpu_entry( "BTCpuGetBopCode", pBTCpuGetBopCode() );
+    unix_entry = get_cpu_entry( "__wine_get_unix_opcode", p__wine_get_unix_opcode() );
 
     if (current_machine == IMAGE_FILE_MACHINE_I386)
     {
         I386_CONTEXT ctx = { CONTEXT_I386_CONTROL };
-        RtlWow64GetThreadContext( GetCurrentThread(), &ctx );
+        if ((status = RtlWow64GetThreadContext( GetCurrentThread(), &ctx ))) RtlRaiseStatus( status );
         ss32_sel = ctx.SegSs;
     }
+
+    module = (HMODULE)(ULONG_PTR)pLdrSystemDllInitBlock->ntdll_handle;
+    GET_PTR( KiRaiseUserExceptionDispatcher );
+    GET_PTR( __wine_syscall_dispatcher );
+    GET_PTR( __wine_unix_call_dispatcher );
+    if (!p__wine_syscall_dispatcher || !p__wine_unix_call_dispatcher)
+        RtlRaiseStatus( STATUS_ENTRYPOINT_NOT_FOUND );
+
+    init_image_mapping( module );
+    *p__wine_syscall_dispatcher = syscall_entry;
+    *p__wine_unix_call_dispatcher = unix_entry;
+
+    if (wow64info->CpuFlags & WOW64_CPUFLAGS_SOFTWARE) create_cross_process_work_list( wow64info );
 
     init_file_redirects();
     return TRUE;
@@ -907,7 +934,9 @@ static DWORD WINAPI process_init( RTL_RUN_ONCE *once, void *param, void **contex
  */
 static void thread_init(void)
 {
-    NtCurrentTeb32()->WOW32Reserved = PtrToUlong( pBTCpuGetBopCode() );
+    NTSTATUS status;
+
+    NtCurrentTeb32()->WOW32Reserved = get_cpu_entry( "BTCpuGetBopCode", pBTCpuGetBopCode() );
     NtCurrentTeb()->TlsSlots[WOW64_TLS_WOW64INFO] = wow64info;
     if (pBTCpuThreadInit) pBTCpuThreadInit();
 
@@ -919,7 +948,8 @@ static void thread_init(void)
             I386_CONTEXT *ctx_ptr, ctx = { CONTEXT_I386_FULL };
             ULONG *stack;
 
-            pBTCpuGetContext( GetCurrentThread(), GetCurrentProcess(), NULL, &ctx );
+            if ((status = pBTCpuGetContext( GetCurrentThread(), GetCurrentProcess(), NULL, &ctx )))
+                RtlRaiseStatus( status );
             ctx_ptr = (I386_CONTEXT *)ULongToPtr( ctx.Esp ) - 1;
             *ctx_ptr = ctx;
             stack = (ULONG *)ctx_ptr;
@@ -930,7 +960,8 @@ static void thread_init(void)
             *(--stack) = 0xdeadbabe;
             ctx.Esp = PtrToUlong( stack );
             ctx.Eip = pLdrSystemDllInitBlock->pLdrInitializeThunk;
-            pBTCpuSetContext( GetCurrentThread(), GetCurrentProcess(), NULL, &ctx );
+            if ((status = pBTCpuSetContext( GetCurrentThread(), GetCurrentProcess(), NULL, &ctx )))
+                RtlRaiseStatus( status );
         }
         break;
 
@@ -938,14 +969,16 @@ static void thread_init(void)
         {
             ARM_CONTEXT *ctx_ptr, ctx = { CONTEXT_ARM_FULL };
 
-            pBTCpuGetContext( GetCurrentThread(), GetCurrentProcess(), NULL, &ctx );
+            if ((status = pBTCpuGetContext( GetCurrentThread(), GetCurrentProcess(), NULL, &ctx )))
+                RtlRaiseStatus( status );
             ctx_ptr = (ARM_CONTEXT *)ULongToPtr( ctx.Sp & ~15 ) - 1;
             *ctx_ptr = ctx;
 
             ctx.R0 = PtrToUlong( ctx_ptr );
             ctx.Sp = PtrToUlong( ctx_ptr );
             ctx.Pc = pLdrSystemDllInitBlock->pLdrInitializeThunk;
-            pBTCpuSetContext( GetCurrentThread(), GetCurrentProcess(), NULL, &ctx );
+            if ((status = pBTCpuSetContext( GetCurrentThread(), GetCurrentProcess(), NULL, &ctx )))
+                RtlRaiseStatus( status );
         }
         break;
 

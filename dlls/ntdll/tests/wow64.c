@@ -1338,6 +1338,77 @@ static void test_selectors(void)
 #endif /* __arm__ */
 }
 
+#ifdef __i386__
+static DWORD WINAPI transition_thread( void *arg )
+{
+    ULONG syscall = PtrToUlong( arg );
+    PROCESS_BASIC_INFORMATION info;
+    NTSTATUS status;
+
+    ok( PtrToUlong(NtCurrentTeb()->WOW32Reserved) == syscall,
+        "Thread transition %p differs from dispatcher %08lx\n",
+        NtCurrentTeb()->WOW32Reserved, syscall );
+    status = NtQueryInformationProcess( GetCurrentProcess(), ProcessBasicInformation,
+                                        &info, sizeof(info), NULL );
+    ok( !status, "NtQueryInformationProcess failed: %08lx\n", status );
+    if (!status) ok( info.PebBaseAddress == NtCurrentTeb()->Peb, "Unexpected PEB %p\n", info.PebBaseAddress );
+    return 0;
+}
+#endif
+
+static void test_transition_entries(void)
+{
+#ifdef __i386__
+    static const char * const names[] = { "Wow64Transition", "__wine_syscall_dispatcher",
+                                         "__wine_unix_call_dispatcher" };
+    const DWORD executable = PAGE_EXECUTE | PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY;
+    HMODULE ntdll = GetModuleHandleA( "ntdll.dll" );
+    MEMORY_BASIC_INFORMATION info;
+    ULONG values[ARRAY_SIZE(names)];
+    ULONG *ptr;
+    HANDLE thread;
+    SIZE_T size;
+    DWORD ret;
+    unsigned int i;
+
+    if (strcmp( winetest_platform, "wine" ) || !is_wow64 || old_wow64 ||
+        native_machine != IMAGE_FILE_MACHINE_AMD64)
+    {
+        skip( "Requires Wine x86_64 new-WoW64 dispatcher exports\n" );
+        return;
+    }
+    for (i = 0; i < ARRAY_SIZE(names); ++i)
+    {
+        ptr = (void *)GetProcAddress( ntdll, names[i] );
+        ok( !!ptr, "Missing %s export\n", names[i] );
+        if (!ptr) return;
+        values[i] = *ptr;
+        ok( !!values[i], "%s was not initialized\n", names[i] );
+        if (!values[i]) return;
+        size = VirtualQuery( ULongToPtr(values[i]), &info, sizeof(info) );
+        ok( size == sizeof(info), "%s VirtualQuery returned %Iu\n", names[i], size );
+        if (size != sizeof(info)) return;
+        ok( info.State == MEM_COMMIT, "%s state %08lx\n", names[i], info.State );
+        ok( !(info.Protect & (PAGE_GUARD | PAGE_NOACCESS)) && (info.Protect & executable),
+            "%s protection %08lx\n", names[i], info.Protect );
+    }
+    ok( values[0] == values[1], "Transition %08lx differs from syscall dispatcher %08lx\n", values[0], values[1] );
+    transition_thread( ULongToPtr(values[1]) );
+    for (i = 0; i < 4; ++i)
+    {
+        thread = CreateThread( NULL, 0, transition_thread, ULongToPtr(values[1]), 0, NULL );
+        ok( !!thread, "CreateThread failed: %lu\n", GetLastError() );
+        if (!thread) break;
+        ret = WaitForSingleObject( thread, 10000 );
+        ok( ret == WAIT_OBJECT_0, "Thread wait returned %08lx\n", ret );
+        CloseHandle( thread );
+        if (ret != WAIT_OBJECT_0) break;
+    }
+#else
+    skip( "Requires the i386 new-WoW64 test executable\n" );
+#endif
+}
+
 static void test_image_mappings(void)
 {
     MEM_EXTENDED_PARAMETER ext = { .Type = MemExtendedParameterImageMachine };
@@ -3215,6 +3286,7 @@ START_TEST(wow64)
     test_query_architectures();
     test_peb_teb();
     test_selectors();
+    test_transition_entries();
     test_image_mappings();
 #ifdef _WIN64
     test_xtajit64();

@@ -308,56 +308,56 @@ NTSTATUS WINAPI BTCpuProcessInit(void)
     SIZE_T size = sizeof(*thunk);
     ULONG old_prot;
     CONTEXT context;
-    I386_CONTEXT context_i386;
+    I386_CONTEXT context_i386 = { CONTEXT_I386_CONTROL };
     HMODULE module;
+    NTSTATUS status;
     UNICODE_STRING str = RTL_CONSTANT_STRING( L"ntdll.dll" );
     void **p__wine_unix_call_dispatcher;
     WOW64INFO *wow64info = NtCurrentTeb()->TlsSlots[WOW64_TLS_WOW64INFO];
 
-    if ((ULONG_PTR)syscall_32to64 >> 32)
+    /* Every address encoded in a 32-bit far jump must fit, including its indirect operand. */
+    if (((ULONG_PTR)syscall_32to64 >> 32) || ((ULONG_PTR)unix_call_32to64 >> 32) ||
+        ((ULONG_PTR)(code_buffer + sizeof(*thunk) - 1) >> 32))
     {
-        ERR( "wow64cpu loaded above 4G (%p), disabling\n", syscall_32to64 );
-        return STATUS_INVALID_ADDRESS;
+        ERR( "32-bit thunk address above 4G: syscall %p, unix %p, buffer %p\n",
+             syscall_32to64, unix_call_32to64, code_buffer );
+        RtlRaiseStatus( STATUS_INVALID_ADDRESS );
     }
 
-    wow64info->CpuFlags |= WOW64_CPUFLAGS_MSFT64;
-
-    LdrGetDllHandle( NULL, 0, &str, &module );
+    /* The backend interface has void callers; raise failures instead of returning a status
+     * that wow64 (or a third-party caller) would ignore. */
+    if ((status = LdrGetDllHandle( NULL, 0, &str, &module ))) RtlRaiseStatus( status );
     p__wine_unix_call_dispatcher = RtlFindExportedRoutineByName( module, "__wine_unix_call_dispatcher" );
-    __wine_unix_call_dispatcher = *p__wine_unix_call_dispatcher;
+    if (!p__wine_unix_call_dispatcher || !*p__wine_unix_call_dispatcher)
+        RtlRaiseStatus( STATUS_ENTRYPOINT_NOT_FOUND );
 
     RtlCaptureContext( &context );
-    cs64_sel = context.SegCs;
-    ds64_sel = context.SegDs;
-    fs32_sel = context.SegFs;
-
-    context_i386.ContextFlags = CONTEXT_I386_CONTROL;
-    RtlWow64GetThreadContext( GetCurrentThread(), &context_i386 );
-    cs32_sel = context_i386.SegCs;
-    ss32_sel = context_i386.SegSs;
-
-    /* The 32->64 thunks below build a far jump using cs64_sel, and BTCpuSimulate later runs the
-     * 32-bit code with cs32_sel/ss32_sel.  An x86 emulator sharing our address space (box64 and
-     * friends) may implement a simplified segment model and hand back unexpected selectors; the
-     * resulting jump goes to a bogus address and the process dies with no useful diagnostics.
-     * Report it instead of failing silently. */
-    if (cs32_sel != 0x23 || ss32_sel != 0x2b)
-        WARN( "unexpected 32-bit selectors cs=%04x ss=%04x, emulator segment model broken?\n",
-              cs32_sel, ss32_sel );
+    if ((status = RtlWow64GetThreadContext( GetCurrentThread(), &context_i386 )))
+        RtlRaiseStatus( status );
 
     thunk->syscall_thunk.ljmp  = 0xff;
     thunk->syscall_thunk.modrm = 0x2d;
     thunk->syscall_thunk.op    = PtrToUlong( &thunk->syscall_thunk.addr );
     thunk->syscall_thunk.addr  = PtrToUlong( syscall_32to64 );
-    thunk->syscall_thunk.cs    = cs64_sel;
+    thunk->syscall_thunk.cs    = context.SegCs;
 
     thunk->unix_thunk.ljmp  = 0xff;
     thunk->unix_thunk.modrm = 0x2d;
     thunk->unix_thunk.op    = PtrToUlong( &thunk->unix_thunk.addr );
     thunk->unix_thunk.addr  = PtrToUlong( unix_call_32to64 );
-    thunk->unix_thunk.cs    = cs64_sel;
+    thunk->unix_thunk.cs    = context.SegCs;
 
-    NtProtectVirtualMemory( GetCurrentProcess(), (void **)&thunk, &size, PAGE_EXECUTE_READ, &old_prot );
+    if ((status = NtProtectVirtualMemory( GetCurrentProcess(), (void **)&thunk, &size,
+                                         PAGE_EXECUTE_READ, &old_prot )))
+        RtlRaiseStatus( status );
+
+    cs64_sel = context.SegCs;
+    ds64_sel = context.SegDs;
+    fs32_sel = context.SegFs;
+    cs32_sel = context_i386.SegCs;
+    ss32_sel = context_i386.SegSs;
+    __wine_unix_call_dispatcher = *p__wine_unix_call_dispatcher;
+    wow64info->CpuFlags |= WOW64_CPUFLAGS_MSFT64;
     return STATUS_SUCCESS;
 }
 
@@ -428,6 +428,8 @@ NTSTATUS WINAPI BTCpuResetToConsistentState( EXCEPTION_POINTERS *ptrs )
         ULONG64 ss;
     } *machine_frame;
 
+    /* Initialization failures can reach this callback before the selectors are published. */
+    if (!cs64_sel) return STATUS_SUCCESS;
     if (context->SegCs == cs64_sel) return STATUS_SUCCESS;  /* exception in 64-bit code, nothing to do */
 
     copy_context_64to32( &wow_context, CONTEXT_I386_ALL, context );

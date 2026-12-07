@@ -214,6 +214,9 @@ static NTSTATUS load_dll( const WCHAR *load_path, const WCHAR *libname, DWORD fl
 static NTSTATUS process_attach( LDR_DDAG_NODE *node, LPVOID lpReserved );
 static NTSTATUS find_ordinal_export( const struct import_context *context, DWORD ordinal, FARPROC *proc );
 static NTSTATUS find_named_export( const struct import_context *context, const char *name, int hint, FARPROC *proc );
+#ifndef _WIN64
+static void vpatch_version_dll( WINE_MODREF *wm );
+#endif
 
 /* check whether the file name contains a path */
 static inline BOOL contains_path( LPCWSTR name )
@@ -1904,6 +1907,9 @@ static NTSTATUS process_attach( LDR_DDAG_NODE *node, LPVOID lpReserved )
         if (status == STATUS_SUCCESS)
         {
             wm->ldr.Flags |= LDR_PROCESS_ATTACHED;
+#ifndef _WIN64
+            vpatch_version_dll( wm );
+#endif
         }
         else
         {
@@ -3079,78 +3085,116 @@ static WINE_MODREF *find_existing_module( HMODULE module )
  *
  * Verified fix: wait until [0x7C53D0] == 0x1FBCCB40 (unpack signature), then
  * call FUN_10005860 directly. We do this from a small 32-bit wine thread that
- * we spawn when version.dll is loaded and mapped (before its DllMain runs), so
- * the guest function is executed in the correct 32-bit wow64 environment.
+ * we spawn after version.dll has successfully initialized, so the guest
+ * function is executed in the correct 32-bit wow64 environment.
  * No guest-code patching and no on-disk changes.
  */
 #ifndef _WIN64
-struct vpatch_worker
+static BOOL vpatch_image_range( WINE_MODREF *wm, DWORD rva, SIZE_T size, ULONG protection )
 {
-    void *base;       /* version.dll image base (guest address) */
-    DWORD tid;
-};
+    MEMORY_BASIC_INFORMATION info;
+    char *ptr;
+    SIZE_T len;
+
+    if (rva >= wm->ldr.SizeOfImage || size > wm->ldr.SizeOfImage - rva ||
+        (ULONG_PTR)wm->ldr.DllBase > ~(ULONG_PTR)0 - rva - size) return FALSE;
+    ptr = (char *)wm->ldr.DllBase + rva;
+    while (size)
+    {
+        if (NtQueryVirtualMemory( NtCurrentProcess(), ptr, MemoryBasicInformation,
+                                  &info, sizeof(info), NULL ) ||
+            info.AllocationBase != wm->ldr.DllBase || info.State != MEM_COMMIT ||
+            (info.Protect & (PAGE_GUARD | PAGE_NOACCESS)) || !(info.Protect & protection)) return FALSE;
+        len = min( size, info.RegionSize - (ptr - (char *)info.BaseAddress) );
+        if (!len) return FALSE;
+        ptr += len;
+        size -= len;
+    }
+    return TRUE;
+}
 
 static DWORD CALLBACK vpatch_thread( LPVOID arg )
 {
-    struct vpatch_worker *w = arg;
-    volatile DWORD *ready = (volatile DWORD *)0x7C53D0;
-    volatile DWORD *g_eat = (volatile DWORD *)((char *)w->base + 0xF9D0);
-    void (__stdcall *resolve)(void) = (void (__stdcall *)(void))((char *)w->base + 0x5860);
+    HMODULE module = arg;
+    const DWORD *ready = (const DWORD *)0x7C53D0;
+    const DWORD *g_eat = (const DWORD *)((char *)module + 0xF9D0);
+    void (__stdcall *resolve)(void) = (void (__stdcall *)(void))((char *)module + 0x5860);
     LARGE_INTEGER delay;
+    DWORD value, eat;
     int i;
 
     delay.QuadPart = -100000;  /* 10 ms */
-    WARN("vpatch: worker started, base=%p ready=%p resolve=%p\n", w->base, ready, resolve);
+    WARN( "vpatch: worker started, base=%p ready=%p resolve=%p\n", module, ready, resolve );
     for (i = 0; i < 6000; i++)  /* 60 s */
     {
-        if (*ready == 0x1FBCCB40)
+        /* The unpacker's absolute address need not be mapped yet.  A failed
+         * read must not raise an exception in this unrelated loader thread. */
+        if (!NtReadVirtualMemory( NtCurrentProcess(), ready, &value, sizeof(value), NULL ) &&
+            value == 0x1FBCCB40)
         {
-            if (*g_eat)  /* already resolved by someone else */
+            if (NtReadVirtualMemory( NtCurrentProcess(), g_eat, &eat, sizeof(eat), NULL )) break;
+            if (eat)  /* already resolved by someone else */
             {
-                WARN("vpatch: already resolved (g_eat=%08x), exit\n", *g_eat);
-                return 0;
+                WARN( "vpatch: already resolved (g_eat=%08lx), exit\n", eat );
+                break;
             }
-            WARN("vpatch: ready=%08x, calling FUN_10005860\n", *ready);
-            resolve();
-            WARN("vpatch: FUN_10005860 returned, g_eat=%08x\n", *g_eat);
-            return 0;
+            WARN( "vpatch: ready=%08lx, calling FUN_10005860\n", value );
+            __TRY
+            {
+                resolve();
+            }
+            __EXCEPT_ALL
+            {
+                WARN( "vpatch: resolver raised %08lx\n", GetExceptionCode() );
+            }
+            __ENDTRY
+            break;
         }
-        NtDelayExecution(FALSE, &delay);
+        NtDelayExecution( FALSE, &delay );
     }
-    WARN("vpatch: timeout waiting for unpack (ready=%08x)\n", *ready);
+    if (i == 6000) WARN( "vpatch: timeout waiting for unpack\n" );
+    LdrUnloadDll( module );
     return 0;
 }
 
 static void vpatch_version_dll( WINE_MODREF *wm )
 {
-    static struct vpatch_worker worker;
-    HANDLE thread = NULL;
-    CLIENT_ID cid;
+    const ULONG readable = PAGE_READONLY | PAGE_READWRITE | PAGE_WRITECOPY |
+                           PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY;
+    const ULONG executable = PAGE_EXECUTE | PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY;
+    static BOOL started;
+    BYTE hook[5];
+    HANDLE thread;
+    NTSTATUS status;
 
-    if (wm->ldr.BaseDllName.Length != 22 ||
-        memcmp(wm->ldr.BaseDllName.Buffer, L"version.dll", 11 * sizeof(WCHAR)))
-        return;
-    if (worker.base) return;  /* only once */
+    if (started || (wm->ldr.Flags & (LDR_DONT_RESOLVE_REFS | LDR_DONT_CALL_DLLMAIN)) ||
+        wm->ldr.BaseDllName.Length != 11 * sizeof(WCHAR) ||
+        memcmp( wm->ldr.BaseDllName.Buffer, L"version.dll", 11 * sizeof(WCHAR) )) return;
 
-    /* Verify this is the Kirikiri hijack dll we expect (hook bytes at RVA 0x51B3). */
-    if (memcmp((char *)wm->ldr.DllBase + 0x51B3, "\xe8\xf8\x03\x00\x00", 5))
+    /* Check all fixed RVAs before reading or executing anything in the image. */
+    if (!vpatch_image_range( wm, 0x51B3, sizeof(hook), readable ) ||
+        !vpatch_image_range( wm, 0x5860, 1, executable ) ||
+        !vpatch_image_range( wm, 0xF9D0, sizeof(DWORD), readable ) ||
+        NtReadVirtualMemory( NtCurrentProcess(), (char *)wm->ldr.DllBase + 0x51B3,
+                             hook, sizeof(hook), NULL ) ||
+        memcmp( hook, "\xe8\xf8\x03\x00\x00", sizeof(hook) )) return;
+
+    /* Called under loader_section, only after a successful DLL_PROCESS_ATTACH.
+     * Take an ordinary reference before publishing the base to another thread.
+     * Its loader_init waits for this lock, so initialization finishes first.
+     * The ntdll worker drops the reference on every exit; never pin the DLL. */
+    if (LdrAddRefDll( 0, wm->ldr.DllBase )) return;
+    status = RtlCreateUserThread( NtCurrentProcess(), NULL, FALSE, 0, 0, 0,
+                                 (PRTL_THREAD_START_ROUTINE)vpatch_thread, wm->ldr.DllBase,
+                                 &thread, NULL );
+    if (status)
     {
-        WARN("vpatch: version.dll hook bytes unexpected, skip\n");
+        WARN( "vpatch: failed to create worker thread, status %08lx\n", status );
+        LdrUnloadDll( wm->ldr.DllBase );
         return;
     }
-
-    worker.base = wm->ldr.DllBase;
-    if (RtlCreateUserThread(NtCurrentProcess(), NULL, FALSE, 0, 0, 0,
-                            (PRTL_THREAD_START_ROUTINE)vpatch_thread, &worker,
-                            &thread, &cid) != STATUS_SUCCESS)
-    {
-        WARN("vpatch: failed to create worker thread\n");
-        worker.base = NULL;
-        return;
-    }
-    WARN("vpatch: version.dll at %p: worker thread created (tid %u)\n",
-         worker.base, (unsigned)(ULONG_PTR)cid.UniqueThread);
-    NtClose(thread);
+    started = TRUE;  /* preserve the once-per-process workaround */
+    NtClose( thread );
 }
 #endif
 
@@ -3180,9 +3224,6 @@ static NTSTATUS load_native_dll( LPCWSTR load_path, const UNICODE_STRING *nt_nam
 #endif
     if (NT_SUCCESS(status)) status = build_module( load_path, nt_name, &module, image_info, id,
                                                    flags, system, redirected, pwm );
-#ifndef _WIN64
-    if (NT_SUCCESS(status) && *pwm) vpatch_version_dll( *pwm );
-#endif
     if (status && module) NtUnmapViewOfSection( NtCurrentProcess(), module );
     return status;
 }

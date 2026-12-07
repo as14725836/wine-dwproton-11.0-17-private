@@ -319,6 +319,145 @@ static DWORD create_test_dll_sections( const IMAGE_DOS_HEADER *dos_header, const
     return size;
 }
 
+static void test_named_version_dll(void)
+{
+    static const BYTE hook[] = {0xe8, 0xf8, 0x03, 0x00, 0x00};
+#if defined(__i386__)
+    static const BYTE fail_code[] = {0x31, 0xc0, 0xc2, 0x0c, 0x00}; /* xor eax,eax; ret 12 */
+#elif defined(__x86_64__)
+    static const BYTE fail_code[] = {0x31, 0xc0, 0xc3}; /* xor eax,eax; ret */
+#else
+    static const BYTE fail_code[] = {0};
+#endif
+    static const struct
+    {
+        DWORD image_size;
+        BOOL match_hook, fail_init;
+        DWORD flags;
+    } tests[] =
+    {
+        {0x2000,  FALSE, FALSE, 0},
+        {0x10000, FALSE, FALSE, 0},
+        {0x6000,  TRUE,  FALSE, 0}, /* hook fits, but the resolver's data does not */
+        {0x10000, TRUE,  FALSE, DONT_RESOLVE_DLL_REFERENCES},
+        {0x10000, FALSE, TRUE,  0},
+        {0x10000, TRUE,  TRUE,  0},
+    };
+    char temp_path[MAX_PATH], dir[MAX_PATH], dll_name[MAX_PATH], fixture[MAX_PATH];
+    IMAGE_NT_HEADERS nt;
+    IMAGE_SECTION_HEADER sec;
+    HMODULE module, second;
+    BYTE *data;
+    DWORD size, error;
+    unsigned int i, j;
+    BOOL ret;
+
+    size = GetTempPathA( ARRAY_SIZE(temp_path), temp_path );
+    ok( size && size < ARRAY_SIZE(temp_path), "GetTempPath failed, error %lu\n", GetLastError() );
+    if (!size || size >= ARRAY_SIZE(temp_path)) return;
+    ret = GetTempFileNameA( temp_path, "ldr", 0, dir );
+    ok( ret, "GetTempFileName failed, error %lu\n", GetLastError() );
+    if (!ret) return;
+    ret = DeleteFileA( dir );
+    ok( ret, "DeleteFile failed, error %lu\n", GetLastError() );
+    ret = CreateDirectoryA( dir, NULL );
+    ok( ret, "CreateDirectory failed, error %lu\n", GetLastError() );
+    if (!ret) return;
+    if (strlen(dir) + sizeof("\\version.dll") > sizeof(dll_name))
+    {
+        win_skip( "Temporary path is too long\n" );
+        RemoveDirectoryA( dir );
+        return;
+    }
+    strcpy( dll_name, dir );
+    strcat( dll_name, "\\version.dll" );
+    data = HeapAlloc( GetProcessHeap(), HEAP_ZERO_MEMORY, 0xf000 );
+    ok( !!data, "HeapAlloc failed\n" );
+    if (!data)
+    {
+        RemoveDirectoryA( dir );
+        return;
+    }
+
+    for (i = 0; i < ARRAY_SIZE(tests); ++i)
+    {
+        winetest_push_context( "case %u", i );
+        if (tests[i].fail_init && sizeof(fail_code) == 1)
+        {
+            win_skip( "No entry point code for this architecture\n" );
+            winetest_pop_context();
+            continue;
+        }
+        nt = nt_header_template;
+        nt.OptionalHeader.SectionAlignment = 0x1000;
+        nt.OptionalHeader.FileAlignment = 0x200;
+        nt.OptionalHeader.SizeOfHeaders = 0x200;
+        nt.OptionalHeader.SizeOfImage = tests[i].image_size;
+        nt.OptionalHeader.AddressOfEntryPoint = tests[i].fail_init ? 0x1000 : 0;
+        memset( &sec, 0, sizeof(sec) );
+        memcpy( sec.Name, ".text", sizeof(".text") );
+        sec.VirtualAddress = 0x1000;
+        sec.Misc.VirtualSize = tests[i].image_size - sec.VirtualAddress;
+        sec.PointerToRawData = 0x200;
+        sec.SizeOfRawData = sec.Misc.VirtualSize;
+        sec.Characteristics = IMAGE_SCN_CNT_CODE | IMAGE_SCN_MEM_READ | IMAGE_SCN_MEM_EXECUTE;
+        memset( data, 0, 0xf000 );
+        memcpy( data, fail_code, sizeof(fail_code) );
+        if (tests[i].match_hook) memcpy( data + 0x51b3 - sec.VirtualAddress, hook, sizeof(hook) );
+        size = create_test_dll_sections( &dos_header, &nt, &sec, data, fixture );
+        if (size)
+        {
+            ret = MoveFileA( fixture, dll_name );
+            ok( ret, "MoveFile failed, error %lu\n", GetLastError() );
+            if (!ret) DeleteFileA( fixture );
+        }
+        else ret = FALSE;
+        if (ret)
+        {
+            for (j = 0; j < 3; ++j)
+            {
+                winetest_push_context( "load %u", j );
+                SetLastError( 0xdeadbeef );
+                module = LoadLibraryExA( dll_name, NULL, tests[i].flags );
+                error = GetLastError();
+                if (tests[i].fail_init)
+                {
+                    ok( !module, "Unexpected module %p\n", module );
+                    ok( error == ERROR_DLL_INIT_FAILED, "Expected ERROR_DLL_INIT_FAILED, got %lu\n", error );
+                    if (module) FreeLibrary( module );
+                }
+                else
+                {
+                    ok( !!module, "LoadLibraryEx failed, error %lu\n", error );
+                    if (module)
+                    {
+                        ok( pRtlImageNtHeader(module)->OptionalHeader.SizeOfImage == tests[i].image_size,
+                            "Loaded a different version.dll\n" );
+                        second = LoadLibraryExA( dll_name, NULL, tests[i].flags );
+                        ok( second == module, "Expected %p, got %p\n", module, second );
+                        ret = FreeLibrary( module );
+                        ok( ret, "FreeLibrary failed, error %lu\n", GetLastError() );
+                        if (second)
+                        {
+                            ok( GetModuleHandleA(dll_name) == second, "Second reference was lost\n" );
+                            ret = FreeLibrary( second );
+                            ok( ret, "FreeLibrary failed, error %lu\n", GetLastError() );
+                        }
+                    }
+                }
+                ok( !GetModuleHandleA(dll_name), "Module is still loaded\n" );
+                winetest_pop_context();
+            }
+            ret = DeleteFileA( dll_name );
+            ok( ret, "DeleteFile failed, error %lu\n", GetLastError() );
+        }
+        winetest_pop_context();
+    }
+    HeapFree( GetProcessHeap(), 0, data );
+    ret = RemoveDirectoryA( dir );
+    ok( ret, "RemoveDirectory failed, error %lu\n", GetLastError() );
+}
+
 static BOOL query_image_section( int id, const char *dll_name, const IMAGE_NT_HEADERS *nt_header,
                                  const void *section_data )
 {
@@ -5032,6 +5171,7 @@ START_TEST(loader)
     test_filenames();
     test_ResolveDelayLoadedAPI();
     test_ImportDescriptors();
+    test_named_version_dll();
     test_section_access();
     test_import_resolution();
     test_export_forwarder_dep_chain();

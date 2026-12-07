@@ -97,6 +97,7 @@ MAKE_FUNCPTR(FT_Get_Next_Char);
 MAKE_FUNCPTR(FT_Get_Sfnt_Name);
 MAKE_FUNCPTR(FT_Get_Sfnt_Name_Count);
 MAKE_FUNCPTR(FT_Get_Sfnt_Table);
+MAKE_FUNCPTR(FT_Get_TrueType_Engine_Type);
 MAKE_FUNCPTR(FT_Get_WinFNT_Header);
 MAKE_FUNCPTR(FT_Init_FreeType);
 MAKE_FUNCPTR(FT_Library_SetLcdFilter);
@@ -284,12 +285,21 @@ static inline FT_Fixed FT_FixedFromFIXED(FIXED f)
 static BOOL is_hinting_enabled(void)
 {
     static int enabled = -1;
+
     if (enabled == -1)
     {
-        /* Some 2D game engines ask Wine for a glyph mask and then apply their
-         * own colors and outline.  Hinting makes those masks more likely to
-         * show hard horizontal artifacts, so keep the default smooth. */
-        enabled = FALSE;
+        const char *sgi;
+
+        /* Hinting is kept at the upstream default: disabling it does not help
+         * with the colored fringes seen by 2D engines (those come from LCD
+         * subpixel masks), it only makes every glyph stem land on fractional
+         * pixel positions, so GDI text looks paler and blurrier. */
+        if ((sgi = getenv("SteamGameId")) && !strcmp(sgi, "563560")) enabled = FALSE;
+        else
+        {
+            FT_TrueTypeEngineType type = pFT_Get_TrueType_Engine_Type(library);
+            enabled = (type == FT_TRUETYPE_ENGINE_TYPE_PATENTED);
+        }
         TRACE("hinting is %senabled\n", enabled ? "" : "NOT ");
     }
     return enabled;
@@ -299,7 +309,8 @@ static BOOL is_subpixel_rendering_enabled( void )
 {
     /* Keep GDI glyph masks in grayscale.  Many 2D engines treat the returned
      * bitmap as a plain alpha mask before adding their own outline/color; LCD
-     * subpixel bitmaps then turn into colored fringes and horizontal fuzz. */
+     * subpixel bitmaps then turn into colored fringes and horizontal fuzz.
+     * Hinting is deliberately left untouched: see is_hinting_enabled(). */
     return FALSE;
 }
 
@@ -1481,6 +1492,7 @@ static BOOL init_freetype(void)
     LOAD_FUNCPTR(FT_Get_Sfnt_Name)
     LOAD_FUNCPTR(FT_Get_Sfnt_Name_Count)
     LOAD_FUNCPTR(FT_Get_Sfnt_Table)
+    LOAD_FUNCPTR(FT_Get_TrueType_Engine_Type)
     LOAD_FUNCPTR(FT_Get_WinFNT_Header)
     LOAD_FUNCPTR(FT_Init_FreeType)
     LOAD_FUNCPTR(FT_Library_SetLcdFilter)

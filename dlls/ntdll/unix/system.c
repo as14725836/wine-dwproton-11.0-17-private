@@ -3685,6 +3685,27 @@ C_ASSERT( sizeof(struct process_info) <= sizeof(SYSTEM_PROCESS_INFORMATION) );
     return ret;
 }
 
+/* total and free swap space, in bytes */
+static void get_swap_info( ULONG64 *total, ULONG64 *free_swap )
+{
+    *total = *free_swap = 0;
+#ifdef linux
+    {
+        FILE *fp;
+        char line[64];
+        unsigned long long value;
+
+        if (!(fp = fopen( "/proc/meminfo", "r" ))) return;
+        while (fgets( line, sizeof(line), fp ))
+        {
+            if (sscanf( line, "SwapTotal: %llu kB", &value ) == 1) *total = value * 1024;
+            else if (sscanf( line, "SwapFree: %llu kB", &value ) == 1) *free_swap = value * 1024;
+        }
+        fclose( fp );
+    }
+#endif
+}
+
 /******************************************************************************
  *              NtQuerySystemInformation  (NTDLL.@)
  */
@@ -4478,6 +4499,95 @@ NTSTATUS WINAPI NtQuerySystemInformation( SYSTEM_INFORMATION_CLASS class,
         len = sizeof(cpu_features_bitmap);
         if (size == len) memcpy( info, cpu_features_bitmap, len );
         else ret = STATUS_INFO_LENGTH_MISMATCH;
+        break;
+
+    case SystemDeviceInformation:  /* 7 */
+    {
+        ULONG *device_info = info;
+
+        len = 6 * sizeof(ULONG);
+        if (size < len) ret = STATUS_INFO_LENGTH_MISMATCH;
+        else
+        {
+            memset( device_info, 0, len );
+            device_info[0] = 1;  /* FIXME: report the real device counts */
+            ret = STATUS_SUCCESS;
+        }
+        break;
+    }
+
+    case SystemPageFileInformation:  /* 18 */
+    {
+        /* NextEntryOffset, TotalSize, TotalInUse, PeakUsage, PageFileName */
+        ULONG *pagefile = info;
+        ULONG page_size = sysconf( _SC_PAGESIZE );
+        ULONG64 total, free_swap;
+
+        len = 4 * sizeof(ULONG) + sizeof(UNICODE_STRING);
+        if (size < len) ret = STATUS_INFO_LENGTH_MISMATCH;
+        else
+        {
+            get_swap_info( &total, &free_swap );
+            memset( pagefile, 0, len );
+            if (page_size)
+            {
+                pagefile[1] = (total + page_size - 1) / page_size;
+                pagefile[2] = (total - free_swap + page_size - 1) / page_size;
+                pagefile[3] = pagefile[2];
+            }
+            ret = STATUS_SUCCESS;
+        }
+        break;
+    }
+
+    case SystemExceptionInformation:  /* 33 */
+        len = 4 * sizeof(ULONG);
+        if (size < len) ret = STATUS_INFO_LENGTH_MISMATCH;
+        else
+        {
+            /* the alignment fixup and emulation counters are 0 on all modern CPUs */
+            memset( info, 0, len );
+            ret = STATUS_SUCCESS;
+        }
+        break;
+
+    case SystemProcessorIdleInformation:  /* 42 */
+        len = peb->NumberOfProcessors * 6 * sizeof(ULONG);
+        if (size < len) ret = STATUS_INFO_LENGTH_MISMATCH;
+        else
+        {
+            /* wine doesn't keep the per-CPU idle accounting of Windows */
+            memset( info, 0, len );
+            ret = STATUS_SUCCESS;
+        }
+        break;
+
+    case SystemLookasideInformation:  /* 45 */
+        len = 8 * sizeof(ULONG);
+        if (size < len) ret = STATUS_INFO_LENGTH_MISMATCH;
+        else
+        {
+            /* wine has no lookaside lists */
+            memset( info, 0, len );
+            ret = STATUS_SUCCESS;
+        }
+        break;
+
+    case SystemProcessorPowerInformation:  /* 61 */
+        ret = NtPowerInformation( ProcessorInformation, NULL, 0, info, size );
+        if (ret == STATUS_BUFFER_TOO_SMALL) ret = STATUS_INFO_LENGTH_MISMATCH;
+        len = peb->NumberOfProcessors * 6 * sizeof(ULONG);
+        return ret;
+
+    case SystemMemoryListInformation:  /* 80 */
+        len = 18 * sizeof(ULONG_PTR);
+        if (size < len) ret = STATUS_INFO_LENGTH_MISMATCH;
+        else
+        {
+            /* wine has no per-list page accounting */
+            memset( info, 0, len );
+            ret = STATUS_SUCCESS;
+        }
         break;
 
     /* Wine extensions */

@@ -636,12 +636,49 @@ NTSTATUS WINAPI wow64_NtQuerySystemInformation( UINT *args )
         }
         return status;
 
+    case SystemPageFileInformation:  /* SYSTEM_PAGEFILE_INFORMATION */
+    {
+        /* four ULONGs followed by the page file name */
+        struct
+        {
+            ULONG next_entry;
+            ULONG total_size;
+            ULONG total_in_use;
+            ULONG peak_usage;
+            UNICODE_STRING name;
+        } info;
+        ULONG *info32 = ptr;
+
+        if (retlen) *retlen = 4 * sizeof(ULONG) + sizeof(UNICODE_STRING32);
+        if (len < 4 * sizeof(ULONG) + sizeof(UNICODE_STRING32)) return STATUS_INFO_LENGTH_MISMATCH;
+        if ((status = NtQuerySystemInformation( class, &info, sizeof(info), NULL ))) return status;
+        info32[0] = info.next_entry;
+        info32[1] = info.total_size;
+        info32[2] = info.total_in_use;
+        info32[3] = info.peak_usage;
+        /* ntdll doesn't report a name, so the 32-bit string stays empty */
+        memset( info32 + 4, 0, sizeof(UNICODE_STRING32) );
+        return STATUS_SUCCESS;
+    }
+
+    case SystemMemoryListInformation:  /* SYSTEM_MEMORY_LIST_INFORMATION */
+    {
+        /* 18 counters, ULONG_PTR sized in 64 bits and ULONG sized in 32 bits */
+        ULONG_PTR info[18];
+        ULONG *info32 = ptr;
+        unsigned int i;
+
+        if (retlen) *retlen = 18 * sizeof(ULONG);
+        if (len < 18 * sizeof(ULONG)) return STATUS_INFO_LENGTH_MISMATCH;
+        if ((status = NtQuerySystemInformation( class, info, sizeof(info), NULL ))) return status;
+        for (i = 0; i < 18; i++) info32[i] = info[i];
+        return STATUS_SUCCESS;
+    }
+
     case SystemNativeBasicInformation:
         return STATUS_INVALID_INFO_CLASS;
 
     default:
-        /* SystemPageFileInformation and SystemMemoryListInformation would need a real
-         * conversion (UNICODE_STRING and ULONG_PTR arrays) before being forwarded. */
         FIXME( "unsupported class %u\n", class );
         return STATUS_INVALID_INFO_CLASS;
     }

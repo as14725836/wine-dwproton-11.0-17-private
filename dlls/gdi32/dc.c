@@ -311,6 +311,9 @@ HDC WINAPI CreateDCW( LPCWSTR driver, LPCWSTR device, LPCWSTR output,
         lstrcpyW(buf, driver);
     }
 
+    /* Windows treats an empty driver name as the display device. */
+    if (!buf[0]) lstrcpynW( buf, L"display", 300 );
+
     if (output)
     {
         output_str.Length = output_str.MaximumLength = lstrlenW(output) * sizeof(WCHAR);

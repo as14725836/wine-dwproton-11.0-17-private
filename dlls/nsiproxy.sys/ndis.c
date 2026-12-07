@@ -68,6 +68,8 @@
 
 #include <pthread.h>
 
+#include "wine/unix_net.h"
+
 #include "ntstatus.h"
 #define WIN32_NO_STATUS
 #include "windef.h"
@@ -162,6 +164,13 @@ static NTSTATUS if_get_physical( const char *name, UINT *type, IF_PHYSICAL_ADDRE
 
     if (ioctl( fd, SIOCGIFHWADDR, &ifr ))
     {
+        /* Android can expose interface flags but hide the physical address.
+         * Keep the zero-length address and still identify loopback/tunnels. */
+        if (!ioctl( fd, SIOCGIFFLAGS, &ifr ))
+        {
+            if (ifr.ifr_flags & IFF_LOOPBACK) *type = MIB_IF_TYPE_LOOPBACK;
+            else if (ifr.ifr_flags & IFF_POINTOPOINT) *type = MIB_IF_TYPE_PPP;
+        }
         ret = STATUS_DEVICE_DATA_ERROR;
         goto err;
     }
@@ -334,13 +343,33 @@ static unsigned int update_if_table( void )
     unsigned int append_count = 0;
     struct if_entry *if_entry;
 
-    for (entry = indices; entry->if_index; entry++)
+    if (indices)
     {
-        if (!find_entry_from_index( entry->if_index ) && add_entry( entry->if_index, entry->if_name ))
-            ++append_count;
+        for (entry = indices; entry->if_index; entry++)
+        {
+            if (!find_entry_from_index( entry->if_index ) && add_entry( entry->if_index, entry->if_name ))
+                ++append_count;
+        }
+        if_freenameindex( indices );
     }
+#ifdef HAVE_GETIFADDRS
+    else
+    {
+        struct wine_ifaddrs snapshot;
+        struct ifaddrs *addr;
+        unsigned int index;
 
-    if_freenameindex( indices );
+        if (!wine_getifaddrs( &snapshot ))
+        {
+            for (addr = snapshot.list; addr; addr = addr->ifa_next)
+            {
+                if (!(index = if_nametoindex( addr->ifa_name ))) continue;
+                if (!find_entry_from_index( index ) && add_entry( index, addr->ifa_name )) ++append_count;
+            }
+            wine_freeifaddrs( &snapshot );
+        }
+    }
+#endif
 
     if (!have_ethernet_iface && fake_ethernet_adapter() && (if_entry = add_entry( 0xdeadbeef, "eth0faked" )))
     {

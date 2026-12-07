@@ -145,6 +145,8 @@ struct ip6stat {
 #include <arpa/inet.h>
 #endif
 
+#include "wine/unix_net.h"
+
 #include "ntstatus.h"
 #define WIN32_NO_STATUS
 #include "windef.h"
@@ -829,10 +831,12 @@ static NTSTATUS ip_interface_fill( UINT fam, const char *unix_name, void *key_da
     unsigned int addr_scopes_size = 0;
     struct nsi_ip_interface_rw *rw = rw_data;
     struct ifaddrs *addrs, *entry, *entry2;
+    struct wine_ifaddrs snapshot;
     UINT num = 0, scope_id = 0xffffffff;
     NET_LUID luid;
 
-    if (getifaddrs( &addrs )) return STATUS_NO_MORE_ENTRIES;
+    if (wine_getifaddrs( &snapshot )) return STATUS_NO_MORE_ENTRIES;
+    addrs = snapshot.list;
 
     if (fam == AF_INET6) addr_scopes = get_ipv6_addr_scope_table( &addr_scopes_size );
 
@@ -933,7 +937,7 @@ static NTSTATUS ip_interface_fill( UINT fam, const char *unix_name, void *key_da
         }
         if (!count)
         {
-            freeifaddrs( addrs );
+            wine_freeifaddrs( &snapshot );
             free( addr_scopes );
             return STATUS_SUCCESS;
         }
@@ -943,7 +947,7 @@ static NTSTATUS ip_interface_fill( UINT fam, const char *unix_name, void *key_da
         if (dyn) ++dyn;
         if (stat) ++stat;
     }
-    freeifaddrs( addrs );
+    wine_freeifaddrs( &snapshot );
     free( addr_scopes );
 
     if (!count) return STATUS_NOT_FOUND;
@@ -1059,11 +1063,13 @@ static NTSTATUS ip_unicast_enumerate_all( int family, void *key_data, UINT key_s
     NTSTATUS status = STATUS_SUCCESS;
     BOOL want_data = key_size || rw_size || dynamic_size || static_size;
     struct ifaddrs *addrs, *entry;
+    struct wine_ifaddrs snapshot;
 
     TRACE( "%p %d %p %d %p %d %p %d %p\n", key_data, key_size, rw_data, rw_size,
            dynamic_data, dynamic_size, static_data, static_size, count );
 
-    if (getifaddrs( &addrs )) return STATUS_NO_MORE_ENTRIES;
+    if (wine_getifaddrs( &snapshot )) return STATUS_NO_MORE_ENTRIES;
+    addrs = snapshot.list;
 
     for (entry = addrs; entry; entry = entry->ifa_next)
     {
@@ -1080,7 +1086,7 @@ static NTSTATUS ip_unicast_enumerate_all( int family, void *key_data, UINT key_s
         num++;
     }
 
-    freeifaddrs( addrs );
+    wine_freeifaddrs( &snapshot );
 
     if (!want_data || num <= *count) *count = num;
     else status = STATUS_BUFFER_OVERFLOW;
@@ -1113,6 +1119,7 @@ static NTSTATUS ip_unicast_get_all_parameters( const void *key, UINT key_size, v
     const struct nsi_ipv6_unicast_key *key6 = key;
     const struct nsi_ipv4_unicast_key *key4 = key;
     struct ifaddrs *addrs, *entry;
+    struct wine_ifaddrs snapshot;
     const char *unix_name;
 
     TRACE( "%p %d %p %d %p %d %p %d\n", key, key_size, rw_data, rw_size, dynamic_data, dynamic_size,
@@ -1120,7 +1127,8 @@ static NTSTATUS ip_unicast_get_all_parameters( const void *key, UINT key_size, v
 
     if (!convert_luid_to_unix_name( &key6->luid, &unix_name )) return STATUS_NOT_FOUND;
 
-    if (getifaddrs( &addrs )) return STATUS_NO_MORE_ENTRIES;
+    if (wine_getifaddrs( &snapshot )) return STATUS_NO_MORE_ENTRIES;
+    addrs = snapshot.list;
 
     for (entry = addrs; entry; entry = entry->ifa_next)
     {
@@ -1137,7 +1145,7 @@ static NTSTATUS ip_unicast_get_all_parameters( const void *key, UINT key_size, v
         break;
     }
 
-    freeifaddrs( addrs );
+    wine_freeifaddrs( &snapshot );
     return status;
 }
 
@@ -1429,6 +1437,127 @@ static NTSTATUS ipv6_neighbour_enumerate_all( void *key_data, UINT key_size, voi
     return STATUS_NOT_IMPLEMENTED;
 }
 
+#ifdef __linux__
+struct linux_route_data
+{
+    union { struct in_addr ipv4; struct in6_addr ipv6; } prefix, next_hop;
+    UINT if_index, prefix_len, metric;
+    BOOL local;
+};
+
+/* Android keeps routes in per-interface tables.  NSI cannot express its policy
+ * rules, so expose the usable routes, merging identical entries across tables. */
+static NTSTATUS get_linux_routes( int family, struct linux_route_data **routes, UINT *count )
+{
+#ifdef HAVE_LINUX_RTNETLINK_H
+    unsigned int addr_size = family == AF_INET ? sizeof(struct in_addr) : sizeof(struct in6_addr);
+    struct linux_route_data *data = NULL, *tmp;
+    unsigned int used = 0, capacity = 0, i;
+    NTSTATUS status = STATUS_UNSUCCESSFUL;
+    struct nlmsghdr *hdr;
+    size_t size;
+    void *buffer;
+    int remaining;
+
+    *routes = NULL;
+    *count = 0;
+    if (wine_netlink_dump( RTM_GETROUTE, family, &buffer, &size ))
+        return errno == ENOMEM ? STATUS_NO_MEMORY : STATUS_NOT_SUPPORTED;
+    remaining = size;
+    for (hdr = buffer; NLMSG_OK( hdr, remaining ); hdr = NLMSG_NEXT( hdr, remaining ))
+    {
+        struct linux_route_data route = {0};
+        struct rtmsg *msg = NLMSG_DATA(hdr);
+        BOOL unsupported = FALSE, have_prefix = FALSE;
+        struct rtattr *attr;
+        UINT table;
+        int len;
+
+        if (hdr->nlmsg_type != RTM_NEWROUTE) continue;
+        if (NLMSG_PAYLOAD( hdr, 0 ) < sizeof(*msg)) goto done;
+        if (msg->rtm_family != family) continue;
+        if (msg->rtm_dst_len > addr_size * 8) goto done;
+        if (msg->rtm_type != RTN_UNICAST && msg->rtm_type != RTN_LOCAL) continue;
+        if (msg->rtm_src_len || msg->rtm_tos || (msg->rtm_flags & RTM_F_CLONED)) continue;
+        route.prefix_len = msg->rtm_dst_len;
+        route.local = msg->rtm_type == RTN_LOCAL;
+        table = msg->rtm_table;
+        len = RTM_PAYLOAD(hdr);
+        for (attr = RTM_RTA(msg); RTA_OK( attr, len ); attr = RTA_NEXT( attr, len ))
+        {
+            switch (attr->rta_type)
+            {
+            case RTA_DST:
+                if (RTA_PAYLOAD(attr) != addr_size) goto done;
+                memcpy( &route.prefix, RTA_DATA(attr), addr_size );
+                have_prefix = TRUE;
+                break;
+            case RTA_GATEWAY:
+                if (RTA_PAYLOAD(attr) != addr_size) goto done;
+                memcpy( &route.next_hop, RTA_DATA(attr), addr_size );
+                break;
+            case RTA_OIF:
+                if (RTA_PAYLOAD(attr) != sizeof(route.if_index)) goto done;
+                memcpy( &route.if_index, RTA_DATA(attr), sizeof(route.if_index) );
+                break;
+            case RTA_PRIORITY:
+                if (RTA_PAYLOAD(attr) != sizeof(route.metric)) goto done;
+                memcpy( &route.metric, RTA_DATA(attr), sizeof(route.metric) );
+                break;
+            case RTA_TABLE:
+                if (RTA_PAYLOAD(attr) != sizeof(table)) goto done;
+                memcpy( &table, RTA_DATA(attr), sizeof(table) );
+                break;
+            case RTA_MULTIPATH:
+            case RTA_VIA:
+                unsupported = TRUE;
+                break;
+            }
+        }
+        if (len || (route.prefix_len && !have_prefix)) goto done;
+        if (unsupported || !route.if_index || !table) continue;
+        for (i = 0; i < used; ++i)
+        {
+            if (data[i].if_index == route.if_index && data[i].prefix_len == route.prefix_len &&
+                !memcmp( &data[i].prefix, &route.prefix, addr_size ) &&
+                !memcmp( &data[i].next_hop, &route.next_hop, addr_size )) break;
+        }
+        if (i < used)
+        {
+            if (route.metric < data[i].metric) data[i].metric = route.metric;
+            data[i].local |= route.local;
+            continue;
+        }
+        if (used == capacity)
+        {
+            capacity = capacity ? capacity * 2 : 16;
+            if (!(tmp = realloc( data, capacity * sizeof(*data) )))
+            {
+                status = STATUS_NO_MEMORY;
+                goto done;
+            }
+            data = tmp;
+        }
+        data[used++] = route;
+    }
+    if (remaining) goto done;
+    *routes = data;
+    *count = used;
+    data = NULL;
+    status = STATUS_SUCCESS;
+
+done:
+    free( data );
+    free( buffer );
+    return status;
+#else
+    *routes = NULL;
+    *count = 0;
+    return STATUS_NOT_SUPPORTED;
+#endif
+}
+#endif
+
 struct ipv4_route_data
 {
     NET_LUID luid;
@@ -1485,6 +1614,45 @@ static void ipv4_forward_fill_entry( struct ipv4_route_data *entry, struct nsi_i
     }
 }
 
+#ifdef __linux__
+static NTSTATUS ipv4_forward_enumerate_netlink( void *key_data, UINT key_size, void *rw_data, UINT rw_size,
+                                               void *dynamic_data, UINT dynamic_size,
+                                               void *static_data, UINT static_size, UINT_PTR *count )
+{
+    BOOL want_data = key_size || rw_size || dynamic_size || static_size;
+    struct linux_route_data *routes;
+    struct ipv4_route_data entry;
+    unsigned int route_count, i, num = 0;
+    NTSTATUS status;
+
+    if ((status = get_linux_routes( AF_INET, &routes, &route_count ))) return status;
+    for (i = 0; i < route_count; ++i)
+    {
+        entry.if_index = routes[i].if_index;
+        if (!convert_index_to_luid( entry.if_index, &entry.luid )) continue;
+        entry.prefix = routes[i].prefix.ipv4;
+        entry.prefix_len = routes[i].prefix_len;
+        entry.next_hop = routes[i].next_hop.ipv4;
+        entry.metric = routes[i].metric;
+        entry.protocol = entry.next_hop.s_addr ? MIB_IPPROTO_NETMGMT : MIB_IPPROTO_LOCAL;
+        entry.loopback = routes[i].local || entry.luid.Info.IfType == IF_TYPE_SOFTWARE_LOOPBACK;
+        if (num < *count)
+        {
+            ipv4_forward_fill_entry( &entry, key_data, rw_data, dynamic_data, static_data );
+            if (key_data) key_data = (BYTE *)key_data + key_size;
+            if (rw_data) rw_data = (BYTE *)rw_data + rw_size;
+            if (dynamic_data) dynamic_data = (BYTE *)dynamic_data + dynamic_size;
+            if (static_data) static_data = (BYTE *)static_data + static_size;
+        }
+        ++num;
+    }
+    free( routes );
+    if (!want_data || num <= *count) *count = num;
+    else status = STATUS_BUFFER_OVERFLOW;
+    return status;
+}
+#endif
+
 static NTSTATUS ipv4_forward_enumerate_all( void *key_data, UINT key_size, void *rw_data, UINT rw_size,
                                             void *dynamic_data, UINT dynamic_size,
                                             void *static_data, UINT static_size, UINT_PTR *count )
@@ -1500,13 +1668,23 @@ static NTSTATUS ipv4_forward_enumerate_all( void *key_data, UINT key_size, void 
 #ifdef __linux__
     {
         struct ifaddrs *addrs, *ifentry;
+        struct wine_ifaddrs snapshot;
         char buf[512], *ptr;
         struct in_addr mask;
         UINT rtf_flags;
         FILE *fp;
 
-        /* Loopback routes are not present in /proc/net/routes, add those explicitly. */
-        if (getifaddrs( &addrs )) return STATUS_NO_MORE_ENTRIES;
+        if (!(fp = fopen( "/proc/net/route", "r" )))
+            return ipv4_forward_enumerate_netlink( key_data, key_size, rw_data, rw_size,
+                                                    dynamic_data, dynamic_size, static_data, static_size, count );
+
+        /* Loopback routes are not present in /proc/net/route, add those explicitly. */
+        if (wine_getifaddrs( &snapshot ))
+        {
+            fclose( fp );
+            return STATUS_NO_MORE_ENTRIES;
+        }
+        addrs = snapshot.list;
         for (ifentry = addrs; ifentry; ifentry = ifentry->ifa_next)
         {
             if (!(ifentry->ifa_flags & IFF_LOOPBACK)) continue;
@@ -1541,9 +1719,7 @@ static NTSTATUS ipv4_forward_enumerate_all( void *key_data, UINT key_size, void 
             num++;
             break;
         }
-        freeifaddrs( addrs );
-
-        if (!(fp = fopen( "/proc/net/route", "r" ))) return STATUS_NOT_SUPPORTED;
+        wine_freeifaddrs( &snapshot );
 
         /* skip header line */
         fgets( buf, sizeof(buf), fp );
@@ -1759,6 +1935,43 @@ static void ipv6_forward_fill_entry( struct ipv6_route_data *entry, struct nsi_i
         stat->if_index = entry->if_index;
     }
 }
+
+static NTSTATUS ipv6_forward_enumerate_netlink( void *key_data, UINT key_size, void *rw_data, UINT rw_size,
+                                               void *dynamic_data, UINT dynamic_size,
+                                               void *static_data, UINT static_size, UINT_PTR *count )
+{
+    BOOL want_data = key_size || rw_size || dynamic_size || static_size;
+    struct linux_route_data *routes;
+    struct ipv6_route_data entry;
+    unsigned int route_count, i, num = 0;
+    NTSTATUS status;
+
+    if ((status = get_linux_routes( AF_INET6, &routes, &route_count ))) return status;
+    for (i = 0; i < route_count; ++i)
+    {
+        entry.if_index = routes[i].if_index;
+        if (!convert_index_to_luid( entry.if_index, &entry.luid )) continue;
+        entry.prefix = routes[i].prefix.ipv6;
+        entry.prefix_len = routes[i].prefix_len;
+        entry.next_hop = routes[i].next_hop.ipv6;
+        entry.metric = routes[i].metric;
+        entry.protocol = IN6_IS_ADDR_UNSPECIFIED( &entry.next_hop ) ? MIB_IPPROTO_LOCAL : MIB_IPPROTO_NETMGMT;
+        entry.loopback = IN6_IS_ADDR_LOOPBACK( &entry.prefix ) && entry.prefix_len == 128;
+        if (num < *count)
+        {
+            ipv6_forward_fill_entry( &entry, key_data, rw_data, dynamic_data, static_data );
+            if (key_data) key_data = (BYTE *)key_data + key_size;
+            if (rw_data) rw_data = (BYTE *)rw_data + rw_size;
+            if (dynamic_data) dynamic_data = (BYTE *)dynamic_data + dynamic_size;
+            if (static_data) static_data = (BYTE *)static_data + static_size;
+        }
+        ++num;
+    }
+    free( routes );
+    if (!want_data || num <= *count) *count = num;
+    else status = STATUS_BUFFER_OVERFLOW;
+    return status;
+}
 #endif
 
 struct in6_addr str_to_in6_addr(char *nptr, char **endptr)
@@ -1803,6 +2016,9 @@ static NTSTATUS ipv6_forward_enumerate_all( void *key_data, UINT key_size, void 
 
         if (!(fp = fopen( "/proc/net/ipv6_route", "r" )))
         {
+            if (errno == EACCES || errno == EPERM)
+                return ipv6_forward_enumerate_netlink( key_data, key_size, rw_data, rw_size,
+                                                        dynamic_data, dynamic_size, static_data, static_size, count );
             *count = 0;
             return STATUS_SUCCESS;
         }

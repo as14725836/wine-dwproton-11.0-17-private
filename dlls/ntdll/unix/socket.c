@@ -69,6 +69,8 @@
 
 #include <sys/un.h>
 
+#include "wine/unix_net.h"
+
 #include "ntstatus.h"
 #define WIN32_NO_STATUS
 #include "windef.h"
@@ -1954,6 +1956,7 @@ NTSTATUS sock_ioctl( HANDLE handle, HANDLE event, PIO_APC_ROUTINE apc, void *apc
 #ifdef HAVE_GETIFADDRS
             INTERFACE_INFO *info = out_buffer;
             struct ifaddrs *ifaddrs, *ifaddr;
+            struct wine_ifaddrs snapshot;
             unsigned int count = 0;
             ULONG ret_size;
 
@@ -1961,10 +1964,11 @@ NTSTATUS sock_ioctl( HANDLE handle, HANDLE event, PIO_APC_ROUTINE apc, void *apc
                 return status;
             if (needs_close) close( fd );
 
-            if (getifaddrs( &ifaddrs ) < 0)
+            if (wine_getifaddrs( &snapshot ) < 0)
             {
                 return sock_errno_to_status( errno );
             }
+            ifaddrs = snapshot.list;
 
             for (ifaddr = ifaddrs; ifaddr != NULL; ifaddr = ifaddr->ifa_next)
             {
@@ -1974,7 +1978,7 @@ NTSTATUS sock_ioctl( HANDLE handle, HANDLE event, PIO_APC_ROUTINE apc, void *apc
             ret_size = count * sizeof(*info);
             if (out_size < ret_size)
             {
-                freeifaddrs( ifaddrs );
+                wine_freeifaddrs( &snapshot );
                 file_complete_async( handle, options, event, apc, apc_user, io, STATUS_BUFFER_TOO_SMALL, 0 );
                 return STATUS_PENDING;
             }
@@ -2024,7 +2028,7 @@ NTSTATUS sock_ioctl( HANDLE handle, HANDLE event, PIO_APC_ROUTINE apc, void *apc
                 ++count;
             }
 
-            freeifaddrs( ifaddrs );
+            wine_freeifaddrs( &snapshot );
             file_complete_async( handle, options, event, apc, apc_user, io, STATUS_SUCCESS, ret_size );
             return STATUS_PENDING;
 #else

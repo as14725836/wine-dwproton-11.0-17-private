@@ -97,6 +97,8 @@
 
 #include <sys/un.h>
 
+#include "wine/unix_net.h"
+
 #include "ntstatus.h"
 #define WIN32_NO_STATUS
 #include "windef.h"
@@ -2385,6 +2387,7 @@ static int bind_to_interface( struct sock *sock, const struct sockaddr_in *addr 
 {
     in_addr_t bind_addr = addr->sin_addr.s_addr;
     struct ifaddrs *ifaddrs, *ifaddr;
+    struct wine_ifaddrs snapshot;
     int fd = get_unix_fd( sock->fd );
     int err = -1;
 
@@ -2393,7 +2396,8 @@ static int bind_to_interface( struct sock *sock, const struct sockaddr_in *addr 
     if (sock->type != WS_SOCK_DGRAM)
         return 0;
 
-    if (getifaddrs( &ifaddrs ) < 0) return 0;
+    if (wine_getifaddrs( &snapshot ) < 0) return 0;
+    ifaddrs = snapshot.list;
 
     for (ifaddr = ifaddrs; ifaddr != NULL; ifaddr = ifaddr->ifa_next)
     {
@@ -2408,7 +2412,7 @@ static int bind_to_interface( struct sock *sock, const struct sockaddr_in *addr 
             break;
         }
     }
-    freeifaddrs( ifaddrs );
+    wine_freeifaddrs( &snapshot );
     return !err;
 }
 
@@ -2416,8 +2420,10 @@ static int bind_to_interface( struct sock *sock, const struct sockaddr_in *addr 
 static unsigned int get_ipv6_interface_index( const struct in6_addr *addr )
 {
     struct ifaddrs *ifaddrs, *ifaddr;
+    struct wine_ifaddrs snapshot;
 
-    if (getifaddrs( &ifaddrs ) < 0) return 0;
+    if (wine_getifaddrs( &snapshot ) < 0) return 0;
+    ifaddrs = snapshot.list;
 
     for (ifaddr = ifaddrs; ifaddr != NULL; ifaddr = ifaddr->ifa_next)
     {
@@ -2434,12 +2440,12 @@ static unsigned int get_ipv6_interface_index( const struct in6_addr *addr )
                 continue;
             }
 
-            freeifaddrs( ifaddrs );
+            wine_freeifaddrs( &snapshot );
             return index;
         }
     }
 
-    freeifaddrs( ifaddrs );
+    wine_freeifaddrs( &snapshot );
     return 0;
 }
 #endif

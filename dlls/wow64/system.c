@@ -336,6 +336,13 @@ NTSTATUS WINAPI wow64_NtQuerySystemInformation( UINT *args )
     case SystemProcessorBrandString:  /* char[] */
     case SystemProcessorFeaturesInformation:  /* SYSTEM_PROCESSOR_FEATURES_INFORMATION */
     case SystemWineVersionInformation:  /* char[] */
+    /* The classes below contain only fixed-size ULONG fields (or reserved padding), so their
+     * 32- and 64-bit layouts are identical and the buffer can be forwarded unchanged. */
+    case SystemDeviceInformation:  /* SYSTEM_DEVICE_INFORMATION */
+    case SystemExceptionInformation:  /* SYSTEM_EXCEPTION_INFORMATION */
+    case SystemProcessorIdleInformation:  /* SYSTEM_PROCESSOR_IDLE_INFORMATION */
+    case SystemLookasideInformation:  /* SYSTEM_LOOKASIDE_INFORMATION */
+    case SystemProcessorPowerInformation:  /* SYSTEM_PROCESSOR_POWER_INFORMATION[] */
         return NtQuerySystemInformation( class, ptr, len, retlen );
 
     case SystemCpuInformation:  /* SYSTEM_CPU_INFORMATION */
@@ -633,6 +640,8 @@ NTSTATUS WINAPI wow64_NtQuerySystemInformation( UINT *args )
         return STATUS_INVALID_INFO_CLASS;
 
     default:
+        /* SystemPageFileInformation and SystemMemoryListInformation would need a real
+         * conversion (UNICODE_STRING and ULONG_PTR arrays) before being forwarded. */
         FIXME( "unsupported class %u\n", class );
         return STATUS_INVALID_INFO_CLASS;
     }

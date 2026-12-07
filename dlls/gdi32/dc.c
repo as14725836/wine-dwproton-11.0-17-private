@@ -308,11 +308,15 @@ HDC WINAPI CreateDCW( LPCWSTR driver, LPCWSTR device, LPCWSTR output,
             ERR( "no device found for %s\n", debugstr_w(device) );
             return 0;
         }
-        lstrcpyW(buf, driver);
+        lstrcpynW( buf, driver, 300 );
     }
 
     /* Windows treats an empty driver name as the display device. */
-    if (!buf[0]) lstrcpynW( buf, L"display", 300 );
+    if (!buf[0])
+    {
+        TRACE( "empty driver name, using the display device\n" );
+        lstrcpynW( buf, L"display", 300 );
+    }
 
     if (output)
     {

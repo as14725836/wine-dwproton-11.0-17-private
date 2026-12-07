@@ -998,6 +998,7 @@ SOURCES = \
 	wine/tgmux_emulator.h \
 	wine/tgmux_fsync.h \
 	wine/tgmux_paths.h \
+	wine/unix_net.h \
 	wine/unixlib.h \
 	wine/vulkan.h \
 	wine/vulkan_driver.h \

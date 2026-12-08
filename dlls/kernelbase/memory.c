@@ -38,6 +38,7 @@
 #include "wine/debug.h"
 
 WINE_DEFAULT_DEBUG_CHANNEL(heap);
+WINE_DECLARE_DEBUG_CHANNEL(chaosdbg);
 WINE_DECLARE_DEBUG_CHANNEL(virtual);
 WINE_DECLARE_DEBUG_CHANNEL(globalmem);
 
@@ -344,6 +345,10 @@ LPVOID WINAPI DECLSPEC_HOTPATCH MapViewOfFileEx( HANDLE handle, DWORD access, DW
         SetLastError( RtlNtStatusToDosError(status) );
         addr = NULL;
     }
+    if (addr && (access & FILE_MAP_READ) && count >= 2 * sizeof(DWORD))
+        ERR_(chaosdbg, "pid=%04lx MapViewOfFileEx handle=%p addr=%p size=%#Ix"
+             " bytes=%08lx %08lx\n", GetCurrentProcessId(), handle, addr, count,
+             *(const DWORD *)addr, *((const DWORD *)addr + 1));
     return addr;
 }
 

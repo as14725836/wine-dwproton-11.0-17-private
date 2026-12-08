@@ -1596,10 +1596,195 @@ static void DX1_BackBufferFlipTest(void)
     if (window) DestroyWindow(window);
 }
 
+static void flush_window_events(void)
+{
+    DWORD start = GetTickCount();
+    MSG msg;
+
+    do
+    {
+        while (PeekMessageA(&msg, NULL, 0, 0, PM_REMOVE))
+            DispatchMessageA(&msg);
+    } while (GetTickCount() - start < 200
+            && MsgWaitForMultipleObjects(0, NULL, FALSE, 100, QS_ALLINPUT) != WAIT_TIMEOUT);
+}
+
+static void check_screen_pixel(HDC dc, int x, int y, COLORREF expected)
+{
+    DWORD start = GetTickCount();
+    COLORREF color;
+
+    /* Screen readback may lag behind a completed primary surface blit. */
+    do
+    {
+        color = GetPixel(dc, x, y);
+        if (color == expected)
+            break;
+        Sleep(10);
+    } while (GetTickCount() - start < 500);
+
+    ok(color == expected, "Screen pixel (%d, %d) is %#lx, expected %#lx.\n", x, y, color, expected);
+}
+
+static void windowed_primary_test(void)
+{
+    static const POINT positions[] = {{64, 64}, {200, 120}, {-80, -60}};
+    static const struct
+    {
+        RECT rect;
+        POINT sample;
+        COLORREF color;
+    }
+    updates[] =
+    {
+        {{0, 0, 8, 8}, {4, 6}, RGB(255, 255, 255)},
+        {{1, 1, 3, 3}, {2, 2}, RGB(255, 0, 0)},
+        {{5, 1, 7, 3}, {6, 2}, RGB(0, 255, 0)},
+    };
+    IDirectDrawSurface7 *primary = NULL;
+    IDirectDrawClipper *clipper = NULL;
+    IDirectDraw7 *ddraw = NULL;
+    HWND coop_window = NULL, clip_window = NULL;
+    RECT window_rect, screen_rect, client_rect, visible_rect, update_rect;
+    WNDCLASSA wc = {0};
+    DDSURFACEDESC2 desc;
+    DDBLTFX fx = {0};
+    DWORD fill_colors[3];
+    HMODULE module;
+    HDC dc = NULL;
+    POINT origin;
+    unsigned int i, j, k;
+    int width, height;
+    HRESULT hr;
+    BOOL ret;
+
+    module = GetModuleHandleA("ddraw.dll");
+    if (!module || !(pDirectDrawCreateEx = (void *)GetProcAddress(module, "DirectDrawCreateEx")))
+    {
+        win_skip("DirectDrawCreateEx is unavailable.\n");
+        return;
+    }
+    hr = pDirectDrawCreateEx(NULL, (void **)&ddraw, &IID_IDirectDraw7, NULL);
+    if (hr == DDERR_NODIRECTDRAWSUPPORT)
+    {
+        win_skip("DirectDraw is unavailable.\n");
+        return;
+    }
+    ok(hr == DD_OK, "Failed to create DirectDraw, hr %#lx.\n", hr);
+    if (FAILED(hr)) return;
+
+    wc.lpfnWndProc = DefWindowProcA;
+    wc.lpszClassName = "windowed_primary_test_wc";
+    RegisterClassA(&wc);
+    coop_window = CreateWindowA(wc.lpszClassName, NULL, WS_OVERLAPPED, 0, 0, 32, 32, NULL, NULL, NULL, NULL);
+    SetRect(&window_rect, 0, 0, 160, 120);
+    AdjustWindowRect(&window_rect, WS_OVERLAPPEDWINDOW, FALSE);
+    clip_window = CreateWindowExA(WS_EX_TOPMOST, wc.lpszClassName, "windowed_primary_test",
+            WS_OVERLAPPEDWINDOW | WS_VISIBLE, 64, 64, window_rect.right - window_rect.left,
+            window_rect.bottom - window_rect.top, NULL, NULL, NULL, NULL);
+    ok(coop_window && clip_window, "Failed to create test windows.\n");
+    if (!coop_window || !clip_window) goto done;
+
+    /* The clipper, rather than the cooperative-level window, selects the presentation target. */
+    hr = IDirectDraw7_SetCooperativeLevel(ddraw, coop_window, DDSCL_NORMAL);
+    ok(hr == DD_OK, "Failed to set cooperative level, hr %#lx.\n", hr);
+    if (FAILED(hr)) goto done;
+    memset(&desc, 0, sizeof(desc));
+    desc.dwSize = sizeof(desc);
+    desc.dwFlags = DDSD_CAPS;
+    desc.ddsCaps.dwCaps = DDSCAPS_PRIMARYSURFACE;
+    hr = IDirectDraw7_CreateSurface(ddraw, &desc, &primary, NULL);
+    ok(hr == DD_OK, "Failed to create primary surface, hr %#lx.\n", hr);
+    if (FAILED(hr)) goto done;
+    hr = IDirectDrawSurface7_GetSurfaceDesc(primary, &desc);
+    ok(hr == DD_OK, "Failed to get surface description, hr %#lx.\n", hr);
+    if (FAILED(hr)) goto done;
+    if (!(desc.ddpfPixelFormat.dwFlags & DDPF_RGB) || desc.ddpfPixelFormat.dwRGBBitCount <= 8
+            || desc.dwWidth < 640 || desc.dwHeight < 480)
+    {
+        win_skip("Test requires an RGB desktop of at least 640x480 and more than 8 bpp.\n");
+        goto done;
+    }
+    SetRect(&screen_rect, 0, 0, desc.dwWidth, desc.dwHeight);
+    fill_colors[1] = desc.ddpfPixelFormat.dwRBitMask;
+    fill_colors[2] = desc.ddpfPixelFormat.dwGBitMask;
+    fill_colors[0] = fill_colors[1] | fill_colors[2] | desc.ddpfPixelFormat.dwBBitMask;
+
+    hr = IDirectDraw7_CreateClipper(ddraw, 0, &clipper, NULL);
+    ok(hr == DD_OK, "Failed to create clipper, hr %#lx.\n", hr);
+    if (FAILED(hr)) goto done;
+    hr = IDirectDrawClipper_SetHWnd(clipper, 0, clip_window);
+    ok(hr == DD_OK, "Failed to set clipper window, hr %#lx.\n", hr);
+    if (FAILED(hr)) goto done;
+    hr = IDirectDrawSurface7_SetClipper(primary, clipper);
+    ok(hr == DD_OK, "Failed to attach clipper, hr %#lx.\n", hr);
+    if (FAILED(hr)) goto done;
+    dc = GetDC(NULL);
+    ok(!!dc, "Failed to get screen DC.\n");
+    if (!dc) goto done;
+
+    fx.dwSize = sizeof(fx);
+    for (i = 0; i < ARRAY_SIZE(positions); ++i)
+    {
+        winetest_push_context("position %u", i);
+        ret = SetWindowPos(clip_window, HWND_TOPMOST, positions[i].x, positions[i].y,
+                0, 0, SWP_NOSIZE | SWP_SHOWWINDOW);
+        ok(ret, "Failed to move clipper window, error %lu.\n", GetLastError());
+        flush_window_events();
+        GetClientRect(clip_window, &client_rect);
+        origin.x = origin.y = 0;
+        ret = ClientToScreen(clip_window, &origin);
+        ok(ret, "Failed to map client origin, error %lu.\n", GetLastError());
+        OffsetRect(&client_rect, origin.x, origin.y);
+        if (!IntersectRect(&visible_rect, &client_rect, &screen_rect)
+                || (i == 2 && EqualRect(&visible_rect, &client_rect)))
+        {
+            win_skip("Window manager did not leave the expected visible client area.\n");
+            winetest_pop_context();
+            continue;
+        }
+        width = visible_rect.right - visible_rect.left;
+        height = visible_rect.bottom - visible_rect.top;
+        for (j = 0; j < ARRAY_SIZE(updates); ++j)
+        {
+            winetest_push_context("update %u", j);
+            SetRect(&update_rect, visible_rect.left + width * updates[j].rect.left / 8,
+                    visible_rect.top + height * updates[j].rect.top / 8,
+                    visible_rect.left + width * updates[j].rect.right / 8,
+                    visible_rect.top + height * updates[j].rect.bottom / 8);
+            fx.dwFillColor = fill_colors[j];
+            hr = IDirectDrawSurface7_Blt(primary, &update_rect, NULL, NULL, DDBLT_COLORFILL | DDBLT_WAIT, &fx);
+            ok(hr == DD_OK, "Failed to fill primary surface, hr %#lx.\n", hr);
+            /* Observe the newest update first, then check pixels which must survive DISCARD. */
+            for (k = j + 1; k; --k)
+                check_screen_pixel(dc, visible_rect.left + width * updates[k - 1].sample.x / 8,
+                        visible_rect.top + height * updates[k - 1].sample.y / 8, updates[k - 1].color);
+            /* Ensure later updates cannot be mistaken for pixels retained from a previous position. */
+            if (!j)
+                for (k = 1; k < ARRAY_SIZE(updates); ++k)
+                    check_screen_pixel(dc, visible_rect.left + width * updates[k].sample.x / 8,
+                            visible_rect.top + height * updates[k].sample.y / 8, updates[0].color);
+            winetest_pop_context();
+        }
+        winetest_pop_context();
+    }
+
+done:
+    if (dc) ReleaseDC(NULL, dc);
+    if (primary) IDirectDrawSurface7_Release(primary);
+    if (clipper) IDirectDrawClipper_Release(clipper);
+    if (ddraw) IDirectDraw7_Release(ddraw);
+    if (clip_window) DestroyWindow(clip_window);
+    if (coop_window) DestroyWindow(coop_window);
+    UnregisterClassA(wc.lpszClassName, NULL);
+}
+
 START_TEST(visual)
 {
     unsigned int color;
     HRESULT hr;
+
+    windowed_primary_test();
 
     if(!createObjects())
     {

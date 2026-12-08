@@ -87,6 +87,11 @@ HRESULT ddraw_surface_update_frontbuffer(struct ddraw_surface *surface,
     TRACE("surface %p, rect %s, read %#x, swap_interval %u.\n",
             surface, wine_dbgstr_rect(rect), read, swap_interval);
 
+    /* A read-only primary lock leaves an empty write rectangle. Do not turn
+     * that into a full update after an earlier present. */
+    if (!read && rect && IsRectEmpty(rect))
+        return DD_OK;
+
     if (ddraw->flags & DDRAW_SWAPPED && !read)
     {
         ddraw->flags &= ~DDRAW_SWAPPED;
@@ -187,7 +192,35 @@ HRESULT ddraw_surface_update_frontbuffer(struct ddraw_surface *surface,
                 NULL, WINED3D_TEXF_POINT);
         if (SUCCEEDED(hr) && present)
         {
-            hr = wined3d_swapchain_present(ddraw->wined3d_swapchain, rect, rect, NULL, swap_interval, 0);
+            struct wined3d_swapchain_desc swapchain_desc;
+            RECT src_rect = *rect, dst_rect = *rect;
+            POINT origin = {0, 0};
+            HWND window = NULL;
+
+            wined3d_swapchain_get_desc(ddraw->wined3d_swapchain, &swapchain_desc);
+            if (swapchain_desc.windowed && !(surface->surface_desc.ddsCaps.dwCaps & DDSCAPS_FLIP))
+            {
+                window = ddraw->swapchain_window;
+                if (!GetClientRect(window, &src_rect) || !ClientToScreen(window, &origin))
+                    return DD_OK;
+
+                /* The retained primary and internal backbuffer use screen
+                 * coordinates. Present only the window's part of that image,
+                 * with a matching client-relative destination. Clip both
+                 * rectangles together when the window crosses a screen edge. */
+                OffsetRect(&src_rect, origin.x, origin.y);
+                if (!IntersectRect(&src_rect, &src_rect, rect))
+                    return DD_OK;
+                dst_rect = src_rect;
+                OffsetRect(&dst_rect, -origin.x, -origin.y);
+            }
+
+            TRACE("Presenting primary src %s, dst %s, window %p.\n",
+                    wine_dbgstr_rect(&src_rect), wine_dbgstr_rect(&dst_rect), window);
+            /* A NULL override resets WineD3D to its original device window,
+             * which may differ from the window selected by the clipper. */
+            hr = wined3d_swapchain_present(ddraw->wined3d_swapchain,
+                    &src_rect, &dst_rect, window, swap_interval, 0);
             if (SUCCEEDED(hr))
                 ddraw->flags |= DDRAW_SWAPPED;
         }

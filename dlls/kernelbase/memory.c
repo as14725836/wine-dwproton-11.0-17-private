@@ -346,9 +346,10 @@ LPVOID WINAPI DECLSPEC_HOTPATCH MapViewOfFileEx( HANDLE handle, DWORD access, DW
         addr = NULL;
     }
     if (addr && (access & FILE_MAP_READ) && count >= 2 * sizeof(DWORD))
-        ERR_(chaosdbg, "pid=%04lx MapViewOfFileEx handle=%p addr=%p size=%#Ix"
-             " bytes=%08lx %08lx\n", GetCurrentProcessId(), handle, addr, count,
-             *(const DWORD *)addr, *((const DWORD *)addr + 1));
+        ERR_(chaosdbg)( "pid=%04x MapViewOfFileEx handle=%p addr=%p size=%lu"
+                        " bytes=%08x %08x\n", (unsigned int)GetCurrentProcessId(), handle, addr,
+                        (unsigned long)count, (unsigned int)*(const DWORD *)addr,
+                        (unsigned int)*((const DWORD *)addr + 1) );
     return addr;
 }
 

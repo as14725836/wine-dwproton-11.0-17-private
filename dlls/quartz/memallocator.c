@@ -27,9 +27,31 @@
 #include "vfwmsgs.h"
 
 #include "quartz_private.h"
+#include "ddraw.h"
 #include "wine/debug.h"
 
 WINE_DEFAULT_DEBUG_CHANNEL(quartz);
+
+/* IDirectDrawMediaSample, from include/amstream.idl. The generated headers do not
+ * export it, so declare it locally. */
+static const GUID IID_IDirectDrawMediaSample_quartz =
+    {0xab6b4afe,0xf6e4,0x11d0,{0x90,0x0d,0x00,0xc0,0x4f,0xd9,0x18,0x9d}};
+
+typedef struct IDirectDrawMediaSample IDirectDrawMediaSample;
+
+typedef struct IDirectDrawMediaSampleVtbl
+{
+    HRESULT (WINAPI *QueryInterface)(IDirectDrawMediaSample *, REFIID, void **);
+    ULONG (WINAPI *AddRef)(IDirectDrawMediaSample *);
+    ULONG (WINAPI *Release)(IDirectDrawMediaSample *);
+    HRESULT (WINAPI *GetSurfaceAndReleaseLock)(IDirectDrawMediaSample *, IDirectDrawSurface **, RECT *);
+    HRESULT (WINAPI *LockMediaSamplePointer)(IDirectDrawMediaSample *);
+} IDirectDrawMediaSampleVtbl;
+
+struct IDirectDrawMediaSample
+{
+    const IDirectDrawMediaSampleVtbl *lpVtbl;
+};
 
 typedef struct StdMediaSample2
 {
@@ -41,6 +63,9 @@ typedef struct StdMediaSample2
     LONGLONG tMediaStart;
     LONGLONG tMediaEnd;
     BOOL media_time_valid;
+    IDirectDrawMediaSample IDirectDrawMediaSample_iface;
+    IDirectDrawSurface *ddraw_surface;
+    UINT ddraw_width, ddraw_height, ddraw_bpp;
 } StdMediaSample2;
 
 typedef struct BaseMemAllocator
@@ -420,6 +445,231 @@ static const IMemAllocatorVtbl BaseMemAllocator_VTable =
     BaseMemAllocator_ReleaseBuffer
 };
 
+/* DirectDraw-backed media samples.
+ *
+ * Some applications render video by asking each sample for a DirectDraw surface
+ * (IDirectDrawMediaSample / IDirectDrawSurface) and blitting from it. Windows
+ * provides such samples through a DirectDraw-aware allocator; implement it here
+ * on top of a plain offscreen surface so that those applications get a surface
+ * instead of giving up and drawing nothing. */
+
+static HRESULT WINAPI StdMediaSample2_QueryInterface(IMediaSample2 *, REFIID, void **);
+static ULONG WINAPI StdMediaSample2_AddRef(IMediaSample2 *);
+static ULONG WINAPI StdMediaSample2_Release(IMediaSample2 *);
+
+static inline StdMediaSample2 *impl_from_IDirectDrawMediaSample(IDirectDrawMediaSample *iface)
+{
+    return CONTAINING_RECORD(iface, StdMediaSample2, IDirectDrawMediaSample_iface);
+}
+
+/* The frame geometry is normally not recorded on the sample itself, so fall back
+ * to deriving it from the buffer size for the usual RGB24 video formats. */
+static BOOL ddraw_sample_get_size(StdMediaSample2 *sample, UINT *width, UINT *height)
+{
+    static const UINT candidates[][2] =
+    {
+        {1920, 1080}, {1600, 900}, {1440, 810}, {1280, 720}, {1024, 576},
+        { 854,  480}, { 800, 600}, { 768, 432}, { 640, 480}, { 640, 360},
+        { 320,  240}, { 320, 180},
+    };
+    const AM_MEDIA_TYPE *mt = sample->props.pMediaType;
+    UINT i;
+
+    if (mt && mt->pbFormat && mt->cbFormat >= sizeof(VIDEOINFOHEADER)
+            && IsEqualGUID(&mt->formattype, &FORMAT_VideoInfo))
+    {
+        const VIDEOINFOHEADER *vih = (const VIDEOINFOHEADER *)mt->pbFormat;
+        if (vih->bmiHeader.biWidth && vih->bmiHeader.biHeight)
+        {
+            *width = vih->bmiHeader.biWidth;
+            *height = abs(vih->bmiHeader.biHeight);
+            return TRUE;
+        }
+    }
+
+    for (i = 0; i < sizeof(candidates) / sizeof(candidates[0]); i++)
+    {
+        if ((ULONGLONG)candidates[i][0] * candidates[i][1] * 3 == (ULONG)sample->props.cbBuffer)
+        {
+            *width = candidates[i][0];
+            *height = candidates[i][1];
+            return TRUE;
+        }
+    }
+    return FALSE;
+}
+
+static HRESULT ddraw_sample_ensure_surface(StdMediaSample2 *sample)
+{
+    DDSURFACEDESC desc;
+    IDirectDraw *ddraw;
+    UINT width, height;
+    HRESULT hr;
+
+    if (sample->ddraw_surface)
+        return S_OK;
+
+    if (!ddraw_sample_get_size(sample, &width, &height))
+    {
+        WARN("Cannot determine the frame size of sample %p (%lu bytes).\n", sample, sample->props.cbBuffer);
+        return E_FAIL;
+    }
+
+    if (FAILED(hr = DirectDrawCreate(NULL, &ddraw, NULL)))
+    {
+        WARN("DirectDrawCreate failed, hr %#lx.\n", hr);
+        return hr;
+    }
+
+    memset(&desc, 0, sizeof(desc));
+    desc.dwSize = sizeof(desc);
+    desc.dwFlags = DDSD_CAPS | DDSD_WIDTH | DDSD_HEIGHT | DDSD_PIXELFORMAT;
+    desc.ddsCaps.dwCaps = DDSCAPS_OFFSCREENPLAIN | DDSCAPS_SYSTEMMEMORY;
+    desc.dwWidth = width;
+    desc.dwHeight = height;
+    desc.ddpfPixelFormat.dwSize = sizeof(DDPIXELFORMAT);
+    desc.ddpfPixelFormat.dwFlags = DDPF_RGB;
+    desc.ddpfPixelFormat.dwRGBBitCount = 24;
+    desc.ddpfPixelFormat.dwRBitMask = 0xff0000;
+    desc.ddpfPixelFormat.dwGBitMask = 0x00ff00;
+    desc.ddpfPixelFormat.dwBBitMask = 0x0000ff;
+
+    hr = IDirectDraw_CreateSurface(ddraw, &desc, &sample->ddraw_surface, NULL);
+    if (SUCCEEDED(hr))
+        sample->ddraw_bpp = 24;
+    else
+    {
+        desc.ddpfPixelFormat.dwRGBBitCount = 32;
+        desc.ddpfPixelFormat.dwRBitMask = 0x00ff0000;
+        desc.ddpfPixelFormat.dwGBitMask = 0x0000ff00;
+        desc.ddpfPixelFormat.dwBBitMask = 0x000000ff;
+        if (SUCCEEDED(hr = IDirectDraw_CreateSurface(ddraw, &desc, &sample->ddraw_surface, NULL)))
+            sample->ddraw_bpp = 32;
+        else
+            WARN("CreateSurface %ux%u failed, hr %#lx.\n", width, height, hr);
+    }
+
+    IDirectDraw_Release(ddraw);
+    if (FAILED(hr))
+        return hr;
+
+    sample->ddraw_width = width;
+    sample->ddraw_height = height;
+    TRACE("Created %ux%u %ubpp surface %p for sample %p.\n",
+            width, height, sample->ddraw_bpp, sample->ddraw_surface, sample);
+    return S_OK;
+}
+
+static HRESULT ddraw_sample_upload(StdMediaSample2 *sample)
+{
+    const BYTE *src = sample->props.pbBuffer;
+    DDSURFACEDESC desc;
+    BYTE *dst;
+    UINT x, y, row;
+    HRESULT hr;
+
+    if (!src)
+        return E_FAIL;
+    if (FAILED(hr = ddraw_sample_ensure_surface(sample)))
+        return hr;
+
+    memset(&desc, 0, sizeof(desc));
+    desc.dwSize = sizeof(desc);
+    if (FAILED(hr = IDirectDrawSurface_Lock(sample->ddraw_surface, NULL, &desc,
+            DDLOCK_WAIT | DDLOCK_WRITEONLY, NULL)))
+    {
+        if (hr == DDERR_SURFACELOST && SUCCEEDED(hr = IDirectDrawSurface_Restore(sample->ddraw_surface)))
+            hr = IDirectDrawSurface_Lock(sample->ddraw_surface, NULL, &desc,
+                    DDLOCK_WAIT | DDLOCK_WRITEONLY, NULL);
+        if (FAILED(hr))
+        {
+            WARN("Failed to lock surface %p, hr %#lx.\n", sample->ddraw_surface, hr);
+            return hr;
+        }
+    }
+
+    row = min(sample->ddraw_width * 3, (UINT)sample->props.cbBuffer / sample->ddraw_height);
+    if (sample->ddraw_bpp == 24)
+    {
+        for (y = 0; y < sample->ddraw_height; y++)
+            memcpy((BYTE *)desc.lpSurface + y * desc.lPitch, src + y * row, row);
+    }
+    else
+    {
+        for (y = 0; y < sample->ddraw_height; y++)
+        {
+            dst = (BYTE *)desc.lpSurface + y * desc.lPitch;
+            for (x = 0; x < sample->ddraw_width; x++)
+            {
+                dst[x * 4 + 0] = src[(y * sample->ddraw_width + x) * 3 + 0];
+                dst[x * 4 + 1] = src[(y * sample->ddraw_width + x) * 3 + 1];
+                dst[x * 4 + 2] = src[(y * sample->ddraw_width + x) * 3 + 2];
+                dst[x * 4 + 3] = 0;
+            }
+        }
+    }
+
+    IDirectDrawSurface_Unlock(sample->ddraw_surface, NULL);
+    return S_OK;
+}
+
+static HRESULT WINAPI ddraw_ms_QueryInterface(IDirectDrawMediaSample *iface, REFIID riid, void **out)
+{
+    StdMediaSample2 *sample = impl_from_IDirectDrawMediaSample(iface);
+    return StdMediaSample2_QueryInterface(&sample->IMediaSample2_iface, riid, out);
+}
+
+static ULONG WINAPI ddraw_ms_AddRef(IDirectDrawMediaSample *iface)
+{
+    StdMediaSample2 *sample = impl_from_IDirectDrawMediaSample(iface);
+    return StdMediaSample2_AddRef(&sample->IMediaSample2_iface);
+}
+
+static ULONG WINAPI ddraw_ms_Release(IDirectDrawMediaSample *iface)
+{
+    StdMediaSample2 *sample = impl_from_IDirectDrawMediaSample(iface);
+    return StdMediaSample2_Release(&sample->IMediaSample2_iface);
+}
+
+static HRESULT WINAPI ddraw_ms_GetSurfaceAndReleaseLock(IDirectDrawMediaSample *iface,
+        IDirectDrawSurface **surface, RECT *rect)
+{
+    StdMediaSample2 *sample = impl_from_IDirectDrawMediaSample(iface);
+    HRESULT hr;
+
+    TRACE("sample %p, surface %p, rect %p.\n", sample, surface, rect);
+
+    if (!surface)
+        return E_POINTER;
+    *surface = NULL;
+
+    if (FAILED(hr = ddraw_sample_upload(sample)))
+        return hr;
+
+    IDirectDrawSurface_AddRef(sample->ddraw_surface);
+    *surface = sample->ddraw_surface;
+    if (rect)
+        SetRect(rect, 0, 0, sample->ddraw_width, sample->ddraw_height);
+    return S_OK;
+}
+
+static HRESULT WINAPI ddraw_ms_LockMediaSamplePointer(IDirectDrawMediaSample *iface)
+{
+    StdMediaSample2 *sample = impl_from_IDirectDrawMediaSample(iface);
+
+    TRACE("sample %p.\n", sample);
+    return sample->props.pbBuffer ? S_OK : E_FAIL;
+}
+
+static const IDirectDrawMediaSampleVtbl ddraw_ms_vtbl =
+{
+    ddraw_ms_QueryInterface,
+    ddraw_ms_AddRef,
+    ddraw_ms_Release,
+    ddraw_ms_GetSurfaceAndReleaseLock,
+    ddraw_ms_LockMediaSamplePointer,
+};
+
 static HRESULT StdMediaSample2_Construct(BYTE * pbBuffer, LONG cbBuffer, IMemAllocator * pParent, StdMediaSample2 ** ppSample)
 {
     assert(pbBuffer && pParent && (cbBuffer > 0));
@@ -439,6 +689,9 @@ static HRESULT StdMediaSample2_Construct(BYTE * pbBuffer, LONG cbBuffer, IMemAll
     (*ppSample)->props.cbBuffer = (*ppSample)->props.lActual = cbBuffer;
     (*ppSample)->props.pbBuffer = pbBuffer;
     (*ppSample)->media_time_valid = FALSE;
+    (*ppSample)->IDirectDrawMediaSample_iface.lpVtbl = &ddraw_ms_vtbl;
+    (*ppSample)->ddraw_surface = NULL;
+    (*ppSample)->ddraw_width = (*ppSample)->ddraw_height = (*ppSample)->ddraw_bpp = 0;
 
     return S_OK;
 }
@@ -447,6 +700,8 @@ static void StdMediaSample2_Delete(StdMediaSample2 * This)
 {
     if (This->props.pMediaType)
         DeleteMediaType(This->props.pMediaType);
+    if (This->ddraw_surface)
+        IDirectDrawSurface_Release(This->ddraw_surface);
 
     /* NOTE: does not remove itself from the list it belongs to */
     CoTaskMemFree(This);
@@ -459,6 +714,7 @@ static inline StdMediaSample2 *impl_from_IMediaSample2(IMediaSample2 * iface)
 
 static HRESULT WINAPI StdMediaSample2_QueryInterface(IMediaSample2 * iface, REFIID riid, void ** ppv)
 {
+    StdMediaSample2 *This = impl_from_IMediaSample2(iface);
     TRACE("(%s, %p)\n", qzdebugstr_guid(riid), ppv);
 
     *ppv = NULL;
@@ -471,6 +727,23 @@ static HRESULT WINAPI StdMediaSample2_QueryInterface(IMediaSample2 * iface, REFI
         return S_OK;
     }
 
+    if (IsEqualIID(riid, &IID_IDirectDrawMediaSample_quartz))
+    {
+        *ppv = &This->IDirectDrawMediaSample_iface;
+        IMediaSample2_AddRef(iface);
+        return S_OK;
+    }
+    if (IsEqualIID(riid, &IID_IDirectDrawSurface))
+    {
+        if (SUCCEEDED(ddraw_sample_upload(This)))
+        {
+            IDirectDrawSurface_AddRef(This->ddraw_surface);
+            *ppv = This->ddraw_surface;
+            return S_OK;
+        }
+        WARN("No DirectDraw surface for sample %p.\n", This);
+        return E_NOINTERFACE;
+    }
     FIXME("No interface for %s!\n", qzdebugstr_guid(riid));
     return E_NOINTERFACE;
 }

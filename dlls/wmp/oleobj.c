@@ -61,26 +61,12 @@ static LRESULT WINAPI wmp_wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lP
     switch(msg) {
     case WM_PAINT: {
         PAINTSTRUCT ps;
-        HFONT font;
         RECT rect;
         HDC hdc;
 
-        TRACE("WM_PAINT\n");
-
         GetClientRect(hwnd, &rect);
         hdc = BeginPaint(hwnd, &ps);
-
-        SelectObject(hdc, GetStockObject(DC_BRUSH));
-        SetDCBrushColor(hdc, RGB(255,0,0));
-        SetBkColor(hdc, RGB(255,0,0));
-
-        font = CreateFontA(25,0,0,0,400,0,0,0,ANSI_CHARSET,0,0,DEFAULT_QUALITY,DEFAULT_PITCH,NULL);
-        SelectObject(hdc, font);
-
-        Rectangle(hdc, rect.left, rect.top, rect.right, rect.bottom);
-        DrawTextA(hdc, "FIXME: WMP", -1, &rect, DT_CENTER | DT_SINGLELINE | DT_VCENTER);
-
-        DeleteObject(font);
+        FillRect(hdc, &rect, GetStockObject(BLACK_BRUSH));
         EndPaint(hwnd, &ps);
         break;
     }
@@ -144,7 +130,6 @@ static HRESULT activate_inplace(WindowsMediaPlayer *This)
     hres = IOleClientSite_QueryInterface(This->client_site, &IID_IOleInPlaceSiteWindowless, (void**)&ipsite_windowless);
     if(SUCCEEDED(hres)) {
         hres = IOleInPlaceSiteWindowless_CanWindowlessActivate(ipsite_windowless);
-        IOleInPlaceSiteWindowless_Release(ipsite_windowless);
         if(hres == S_OK)
             FIXME("Windowless activation not supported\n");
         ipsiteex = (IOleInPlaceSiteEx*)ipsite_windowless;
@@ -168,6 +153,8 @@ static HRESULT activate_inplace(WindowsMediaPlayer *This)
 
     hres = IOleInPlaceSite_GetWindowContext(ipsite, &ip_frame, &ip_window, &posrect, &cliprect, &frameinfo);
     IOleInPlaceSite_Release(ipsite);
+    if (ip_frame) IOleInPlaceFrame_Release(ip_frame);
+    if (ip_window) IOleInPlaceUIWindow_Release(ip_window);
     if(FAILED(hres)) {
         FIXME("GetWindowContext failed: %08lx\n", hres);
         return hres;
@@ -177,6 +164,7 @@ static HRESULT activate_inplace(WindowsMediaPlayer *This)
     if(!This->hwnd)
         return E_FAIL;
 
+    update_video_window(This);
     IOleClientSite_ShowObject(This->client_site);
     return S_OK;
 }
@@ -192,6 +180,7 @@ static void deactivate_window(WindowsMediaPlayer *This)
         IOleInPlaceSite_Release(ip_site);
     }
 
+    IWMPControls_stop(&This->IWMPControls_iface);
     DestroyWindow(This->hwnd);
     This->hwnd = NULL;
 }
@@ -258,9 +247,13 @@ static HRESULT WINAPI OleObject_QueryInterface(IOleObject *iface, REFIID riid, v
     }else if(IsEqualGUID(riid, &IID_IWMPCore3)) {
         TRACE("(%p)->(IID_IWMPCore3 %p)\n", This, ppv);
         *ppv = &This->IWMPPlayer4_iface;
+    }else if(IsEqualGUID(riid, &IID_IDispatch)) {
+        *ppv = &This->IWMPPlayer4_iface;
     }else if(IsEqualGUID(riid, &IID_IWMPPlayer4)) {
         TRACE("(%p)->(IID_IWMPPlayer4 %p)\n", This, ppv);
         *ppv = &This->IWMPPlayer4_iface;
+    }else if(IsEqualGUID(riid, &IID_IWMPPlayer2)) {
+        *ppv = &This->IWMPPlayer2_iface;
     }else if(IsEqualGUID(riid, &IID_IWMPPlayer)) {
         TRACE("(%p)->(IID_IWMPPlayer %p)\n", This, ppv);
         *ppv = &This->IWMPPlayer_iface;
@@ -639,6 +632,7 @@ static HRESULT WINAPI OleInPlaceObjectWindowless_SetObjectRects(IOleInPlaceObjec
        SetWindowPos(This->hwnd, NULL, lprcPosRect->left, lprcPosRect->top,
                lprcPosRect->right-lprcPosRect->left, lprcPosRect->bottom-lprcPosRect->top,
                SWP_NOZORDER | SWP_NOACTIVATE);
+       update_video_window(This);
     }
 
     return S_OK;

@@ -34,6 +34,11 @@ static void update_state(WindowsMediaPlayer *wmp, LONG type, LONG state)
     DISPPARAMS dispparams;
     VARIANTARG params[1];
 
+    if (type == DISPID_WMPCOREEVENT_PLAYSTATECHANGE)
+        wmp->play_state = state;
+    else if (type == DISPID_WMPCOREEVENT_OPENSTATECHANGE)
+        wmp->open_state = state;
+
     dispparams.cArgs = 1;
     dispparams.cNamedArgs = 0;
     dispparams.rgdispidNamedArgs = NULL;
@@ -129,8 +134,16 @@ static HRESULT WINAPI WMPPlayer4_Invoke(IWMPPlayer4 *iface, DISPID dispIdMember,
 static HRESULT WINAPI WMPPlayer4_close(IWMPPlayer4 *iface)
 {
     WindowsMediaPlayer *This = impl_from_IWMPPlayer4(iface);
-    FIXME("(%p)\n", This);
-    return E_NOTIMPL;
+
+    IWMPControls_stop(&This->IWMPControls_iface);
+    if (This->media)
+    {
+        IWMPMedia_Release(&This->media->IWMPMedia_iface);
+        This->media = NULL;
+    }
+    update_state(This, DISPID_WMPCOREEVENT_OPENSTATECHANGE, wmposPlaylistOpenNoMedia);
+    update_state(This, DISPID_WMPCOREEVENT_PLAYSTATECHANGE, wmppsStopped);
+    return S_OK;
 }
 
 static HRESULT WINAPI WMPPlayer4_get_URL(IWMPPlayer4 *iface, BSTR *url)
@@ -163,7 +176,7 @@ static HRESULT WINAPI WMPPlayer4_put_URL(IWMPPlayer4 *iface, BSTR url)
     if (SUCCEEDED(hres)) {
         update_state(This, DISPID_WMPCOREEVENT_PLAYSTATECHANGE, wmppsReady);
         if (This->auto_start == VARIANT_TRUE)
-            IWMPControls_play(&This->IWMPControls_iface);
+            hres = IWMPControls_play(&This->IWMPControls_iface);
     }
 
     return hres;
@@ -172,15 +185,19 @@ static HRESULT WINAPI WMPPlayer4_put_URL(IWMPPlayer4 *iface, BSTR url)
 static HRESULT WINAPI WMPPlayer4_get_openState(IWMPPlayer4 *iface, WMPOpenState *pwmpos)
 {
     WindowsMediaPlayer *This = impl_from_IWMPPlayer4(iface);
-    FIXME("(%p)->(%p)\n", This, pwmpos);
-    return E_NOTIMPL;
+
+    if (!pwmpos) return E_POINTER;
+    *pwmpos = This->open_state;
+    return S_OK;
 }
 
 static HRESULT WINAPI WMPPlayer4_get_playState(IWMPPlayer4 *iface, WMPPlayState *pwmpps)
 {
     WindowsMediaPlayer *This = impl_from_IWMPPlayer4(iface);
-    FIXME("(%p)->(%p)\n", This, pwmpps);
-    return E_NOTIMPL;
+
+    if (!pwmpps) return E_POINTER;
+    *pwmpps = This->play_state;
+    return S_OK;
 }
 
 static HRESULT WINAPI WMPPlayer4_get_controls(IWMPPlayer4 *iface, IWMPControls **ppControl)
@@ -368,15 +385,18 @@ static HRESULT WINAPI WMPPlayer4_newMedia(IWMPPlayer4 *iface, BSTR url, IWMPMedi
 static HRESULT WINAPI WMPPlayer4_get_enabled(IWMPPlayer4 *iface, VARIANT_BOOL *pbEnabled)
 {
     WindowsMediaPlayer *This = impl_from_IWMPPlayer4(iface);
-    FIXME("(%p)->(%p)\n", This, pbEnabled);
-    return E_NOTIMPL;
+
+    if (!pbEnabled) return E_POINTER;
+    *pbEnabled = This->enabled;
+    return S_OK;
 }
 
 static HRESULT WINAPI WMPPlayer4_put_enabled(IWMPPlayer4 *iface, VARIANT_BOOL enabled)
 {
     WindowsMediaPlayer *This = impl_from_IWMPPlayer4(iface);
-    FIXME("(%p)->(%x)\n", This, enabled);
-    return E_NOTIMPL;
+
+    This->enabled = enabled ? VARIANT_TRUE : VARIANT_FALSE;
+    return S_OK;
 }
 
 static HRESULT WINAPI WMPPlayer4_get_fullScreen(IWMPPlayer4 *iface, VARIANT_BOOL *pbFullScreen)
@@ -396,57 +416,68 @@ static HRESULT WINAPI WMPPlayer4_put_fullScreen(IWMPPlayer4 *iface, VARIANT_BOOL
 static HRESULT WINAPI WMPPlayer4_get_enableContextMenu(IWMPPlayer4 *iface, VARIANT_BOOL *pbEnableContextMenu)
 {
     WindowsMediaPlayer *This = impl_from_IWMPPlayer4(iface);
-    FIXME("(%p)->(%p)\n", This, pbEnableContextMenu);
-    return E_NOTIMPL;
+
+    if (!pbEnableContextMenu) return E_POINTER;
+    *pbEnableContextMenu = This->enable_context_menu;
+    return S_OK;
 }
 
 static HRESULT WINAPI WMPPlayer4_put_enableContextMenu(IWMPPlayer4 *iface, VARIANT_BOOL enable)
 {
     WindowsMediaPlayer *This = impl_from_IWMPPlayer4(iface);
-    FIXME("(%p)->(%x)\n", This, enable);
-    return E_NOTIMPL;
+
+    This->enable_context_menu = enable ? VARIANT_TRUE : VARIANT_FALSE;
+    return S_OK;
 }
 
 static HRESULT WINAPI WMPPlayer4_put_uiMode(IWMPPlayer4 *iface, BSTR mode)
 {
     WindowsMediaPlayer *This = impl_from_IWMPPlayer4(iface);
-    FIXME("(%p)->(%s)\n", This, debugstr_w(mode));
-    return E_NOTIMPL;
+    BSTR copy;
+
+    if (!mode) return E_INVALIDARG;
+    /* The embedded video surface implements the UI-less mode only. */
+    if (wcscmp(mode, L"none")) return E_NOTIMPL;
+    if (!(copy = SysAllocString(mode))) return E_OUTOFMEMORY;
+    SysFreeString(This->ui_mode);
+    This->ui_mode = copy;
+    return S_OK;
 }
 
 static HRESULT WINAPI WMPPlayer4_get_uiMode(IWMPPlayer4 *iface, BSTR *pbstrMode)
 {
     WindowsMediaPlayer *This = impl_from_IWMPPlayer4(iface);
-    FIXME("(%p)->(%p)\n", This, pbstrMode);
-    return E_NOTIMPL;
+    return return_bstr(This->ui_mode, pbstrMode);
 }
 
 static HRESULT WINAPI WMPPlayer4_get_stretchToFit(IWMPPlayer4 *iface, VARIANT_BOOL *enabled)
 {
     WindowsMediaPlayer *This = impl_from_IWMPPlayer4(iface);
-    FIXME("(%p)->(%p)\n", This, enabled);
-    return E_NOTIMPL;
+
+    if (!enabled) return E_POINTER;
+    *enabled = This->stretch_to_fit;
+    return S_OK;
 }
 
 static HRESULT WINAPI WMPPlayer4_put_stretchToFit(IWMPPlayer4 *iface, VARIANT_BOOL enabled)
 {
     WindowsMediaPlayer *This = impl_from_IWMPPlayer4(iface);
-    FIXME("(%p)->(%x)\n", This, enabled);
-    return E_NOTIMPL;
+
+    This->stretch_to_fit = enabled ? VARIANT_TRUE : VARIANT_FALSE;
+    update_video_window(This);
+    return S_OK;
 }
 
 static HRESULT WINAPI WMPPlayer4_get_windowlessVideo(IWMPPlayer4 *iface, VARIANT_BOOL *enabled)
 {
-    WindowsMediaPlayer *This = impl_from_IWMPPlayer4(iface);
-    FIXME("(%p)->(%p)\n", This, enabled);
-    return E_NOTIMPL;
+    if (!enabled) return E_POINTER;
+    *enabled = VARIANT_FALSE;
+    return S_OK;
 }
 
 static HRESULT WINAPI WMPPlayer4_put_windowlessVideo(IWMPPlayer4 *iface, VARIANT_BOOL enabled)
 {
-    WindowsMediaPlayer *This = impl_from_IWMPPlayer4(iface);
-    FIXME("(%p)->(%x)\n", This, enabled);
-    return E_NOTIMPL;
+    return enabled ? E_NOTIMPL : S_OK;
 }
 
 static HRESULT WINAPI WMPPlayer4_get_isRemote(IWMPPlayer4 *iface, VARIANT_BOOL *pvarfIsRemote)
@@ -732,6 +763,304 @@ static IWMPPlayerVtbl WMPPlayerVtbl = {
     WMPPlayer_put_enableContextMenu,
     WMPPlayer_put_uiMode,
     WMPPlayer_get_uiMode,
+};
+
+
+static inline WindowsMediaPlayer *impl_from_IWMPPlayer2(IWMPPlayer2 *iface)
+{
+    return CONTAINING_RECORD(iface, WindowsMediaPlayer, IWMPPlayer2_iface);
+}
+
+static HRESULT WINAPI WMPPlayer2_QueryInterface(IWMPPlayer2 *iface, REFIID riid, void **ppv)
+{
+    WindowsMediaPlayer *This = impl_from_IWMPPlayer2(iface);
+    return WMPPlayer4_QueryInterface(&This->IWMPPlayer4_iface, riid, ppv);
+}
+
+static ULONG WINAPI WMPPlayer2_AddRef(IWMPPlayer2 *iface)
+{
+    WindowsMediaPlayer *This = impl_from_IWMPPlayer2(iface);
+    return WMPPlayer4_AddRef(&This->IWMPPlayer4_iface);
+}
+
+static ULONG WINAPI WMPPlayer2_Release(IWMPPlayer2 *iface)
+{
+    WindowsMediaPlayer *This = impl_from_IWMPPlayer2(iface);
+    return WMPPlayer4_Release(&This->IWMPPlayer4_iface);
+}
+
+static HRESULT WINAPI WMPPlayer2_GetTypeInfoCount(IWMPPlayer2 *iface, UINT *pctinfo)
+{
+    WindowsMediaPlayer *This = impl_from_IWMPPlayer2(iface);
+    return WMPPlayer4_GetTypeInfoCount(&This->IWMPPlayer4_iface, pctinfo);
+}
+
+static HRESULT WINAPI WMPPlayer2_GetTypeInfo(IWMPPlayer2 *iface, UINT iTInfo,
+        LCID lcid, ITypeInfo **ppTInfo)
+{
+    WindowsMediaPlayer *This = impl_from_IWMPPlayer2(iface);
+
+    return WMPPlayer4_GetTypeInfo(&This->IWMPPlayer4_iface, iTInfo,
+        lcid, ppTInfo);
+}
+
+static HRESULT WINAPI WMPPlayer2_GetIDsOfNames(IWMPPlayer2 *iface, REFIID riid,
+        LPOLESTR *rgszNames, UINT cNames, LCID lcid, DISPID *rgDispId)
+{
+    WindowsMediaPlayer *This = impl_from_IWMPPlayer2(iface);
+    return WMPPlayer4_GetIDsOfNames(&This->IWMPPlayer4_iface, riid,
+        rgszNames, cNames, lcid, rgDispId);
+}
+
+static HRESULT WINAPI WMPPlayer2_Invoke(IWMPPlayer2 *iface, DISPID dispIdMember,
+        REFIID riid, LCID lcid, WORD wFlags, DISPPARAMS *pDispParams, VARIANT *pVarResult,
+        EXCEPINFO *pExcepInfo, UINT *puArgErr)
+{
+    WindowsMediaPlayer *This = impl_from_IWMPPlayer2(iface);
+    return WMPPlayer4_Invoke(&This->IWMPPlayer4_iface, dispIdMember,
+        riid, lcid, wFlags, pDispParams, pVarResult,
+        pExcepInfo, puArgErr);
+}
+
+static HRESULT WINAPI WMPPlayer2_close(IWMPPlayer2 *iface)
+{
+    WindowsMediaPlayer *This = impl_from_IWMPPlayer2(iface);
+    return WMPPlayer4_close(&This->IWMPPlayer4_iface);
+}
+
+static HRESULT WINAPI WMPPlayer2_get_URL(IWMPPlayer2 *iface, BSTR *pbstrURL)
+{
+    WindowsMediaPlayer *This = impl_from_IWMPPlayer2(iface);
+    return WMPPlayer4_get_URL(&This->IWMPPlayer4_iface, pbstrURL);
+}
+
+static HRESULT WINAPI WMPPlayer2_put_URL(IWMPPlayer2 *iface, BSTR url)
+{
+    WindowsMediaPlayer *This = impl_from_IWMPPlayer2(iface);
+    return WMPPlayer4_put_URL(&This->IWMPPlayer4_iface, url);
+}
+
+static HRESULT WINAPI WMPPlayer2_get_openState(IWMPPlayer2 *iface, WMPOpenState *pwmpos)
+{
+    WindowsMediaPlayer *This = impl_from_IWMPPlayer2(iface);
+    return WMPPlayer4_get_openState(&This->IWMPPlayer4_iface, pwmpos);
+}
+
+static HRESULT WINAPI WMPPlayer2_get_playState(IWMPPlayer2 *iface, WMPPlayState *pwmpps)
+{
+    WindowsMediaPlayer *This = impl_from_IWMPPlayer2(iface);
+    return WMPPlayer4_get_playState(&This->IWMPPlayer4_iface, pwmpps);
+}
+
+static HRESULT WINAPI WMPPlayer2_get_controls(IWMPPlayer2 *iface, IWMPControls **ppControl)
+{
+    WindowsMediaPlayer *This = impl_from_IWMPPlayer2(iface);
+    return WMPPlayer4_get_controls(&This->IWMPPlayer4_iface, ppControl);
+}
+
+static HRESULT WINAPI WMPPlayer2_get_settings(IWMPPlayer2 *iface, IWMPSettings **ppSettings)
+{
+    WindowsMediaPlayer *This = impl_from_IWMPPlayer2(iface);
+    return WMPPlayer4_get_settings(&This->IWMPPlayer4_iface, ppSettings);
+}
+
+static HRESULT WINAPI WMPPlayer2_get_currentMedia(IWMPPlayer2 *iface, IWMPMedia **ppMedia)
+{
+    WindowsMediaPlayer *This = impl_from_IWMPPlayer2(iface);
+    return WMPPlayer4_get_currentMedia(&This->IWMPPlayer4_iface, ppMedia);
+}
+
+static HRESULT WINAPI WMPPlayer2_put_currentMedia(IWMPPlayer2 *iface, IWMPMedia *pMedia)
+{
+    WindowsMediaPlayer *This = impl_from_IWMPPlayer2(iface);
+    return WMPPlayer4_put_currentMedia(&This->IWMPPlayer4_iface, pMedia);
+}
+
+static HRESULT WINAPI WMPPlayer2_get_mediaCollection(IWMPPlayer2 *iface, IWMPMediaCollection **ppMediaCollection)
+{
+    WindowsMediaPlayer *This = impl_from_IWMPPlayer2(iface);
+    return WMPPlayer4_get_mediaCollection(&This->IWMPPlayer4_iface, ppMediaCollection);
+}
+
+static HRESULT WINAPI WMPPlayer2_get_playlistCollection(IWMPPlayer2 *iface, IWMPPlaylistCollection **ppPlaylistCollection)
+{
+    WindowsMediaPlayer *This = impl_from_IWMPPlayer2(iface);
+    return WMPPlayer4_get_playlistCollection(&This->IWMPPlayer4_iface, ppPlaylistCollection);
+}
+
+static HRESULT WINAPI WMPPlayer2_get_versionInfo(IWMPPlayer2 *iface, BSTR *version)
+{
+    WindowsMediaPlayer *This = impl_from_IWMPPlayer2(iface);
+    return WMPPlayer4_get_versionInfo(&This->IWMPPlayer4_iface, version);
+}
+
+static HRESULT WINAPI WMPPlayer2_launchURL(IWMPPlayer2 *iface, BSTR url)
+{
+    WindowsMediaPlayer *This = impl_from_IWMPPlayer2(iface);
+    return WMPPlayer4_launchURL(&This->IWMPPlayer4_iface, url);
+}
+
+static HRESULT WINAPI WMPPlayer2_get_network(IWMPPlayer2 *iface, IWMPNetwork **ppQNI)
+{
+    WindowsMediaPlayer *This = impl_from_IWMPPlayer2(iface);
+    return WMPPlayer4_get_network(&This->IWMPPlayer4_iface, ppQNI);
+}
+
+static HRESULT WINAPI WMPPlayer2_get_currentPlaylist(IWMPPlayer2 *iface, IWMPPlaylist **ppPL)
+{
+    WindowsMediaPlayer *This = impl_from_IWMPPlayer2(iface);
+    return WMPPlayer4_get_currentPlaylist(&This->IWMPPlayer4_iface, ppPL);
+}
+
+static HRESULT WINAPI WMPPlayer2_put_currentPlaylist(IWMPPlayer2 *iface, IWMPPlaylist *pPL)
+{
+    WindowsMediaPlayer *This = impl_from_IWMPPlayer2(iface);
+    return WMPPlayer4_put_currentPlaylist(&This->IWMPPlayer4_iface, pPL);
+}
+
+static HRESULT WINAPI WMPPlayer2_get_cdromCollection(IWMPPlayer2 *iface, IWMPCdromCollection **ppCdromCollection)
+{
+    WindowsMediaPlayer *This = impl_from_IWMPPlayer2(iface);
+    return WMPPlayer4_get_cdromCollection(&This->IWMPPlayer4_iface, ppCdromCollection);
+}
+
+static HRESULT WINAPI WMPPlayer2_get_closedCaption(IWMPPlayer2 *iface, IWMPClosedCaption **ppClosedCaption)
+{
+    WindowsMediaPlayer *This = impl_from_IWMPPlayer2(iface);
+    return WMPPlayer4_get_closedCaption(&This->IWMPPlayer4_iface, ppClosedCaption);
+}
+
+static HRESULT WINAPI WMPPlayer2_get_isOnline(IWMPPlayer2 *iface, VARIANT_BOOL *pfOnline)
+{
+    WindowsMediaPlayer *This = impl_from_IWMPPlayer2(iface);
+    return WMPPlayer4_get_isOnline(&This->IWMPPlayer4_iface, pfOnline);
+}
+
+static HRESULT WINAPI WMPPlayer2_get_Error(IWMPPlayer2 *iface, IWMPError **ppError)
+{
+    WindowsMediaPlayer *This = impl_from_IWMPPlayer2(iface);
+    return WMPPlayer4_get_Error(&This->IWMPPlayer4_iface, ppError);
+}
+
+static HRESULT WINAPI WMPPlayer2_get_Status(IWMPPlayer2 *iface, BSTR *pbstrStatus)
+{
+    WindowsMediaPlayer *This = impl_from_IWMPPlayer2(iface);
+    return WMPPlayer4_get_Status(&This->IWMPPlayer4_iface, pbstrStatus);
+}
+
+static HRESULT WINAPI WMPPlayer2_get_enabled(IWMPPlayer2 *iface, VARIANT_BOOL *pbEnabled)
+{
+    WindowsMediaPlayer *This = impl_from_IWMPPlayer2(iface);
+    return WMPPlayer4_get_enabled(&This->IWMPPlayer4_iface, pbEnabled);
+}
+
+static HRESULT WINAPI WMPPlayer2_put_enabled(IWMPPlayer2 *iface, VARIANT_BOOL enabled)
+{
+    WindowsMediaPlayer *This = impl_from_IWMPPlayer2(iface);
+    return WMPPlayer4_put_enabled(&This->IWMPPlayer4_iface, enabled);
+}
+
+static HRESULT WINAPI WMPPlayer2_get_fullScreen(IWMPPlayer2 *iface, VARIANT_BOOL *pbFullScreen)
+{
+    WindowsMediaPlayer *This = impl_from_IWMPPlayer2(iface);
+    return WMPPlayer4_get_fullScreen(&This->IWMPPlayer4_iface, pbFullScreen);
+}
+
+static HRESULT WINAPI WMPPlayer2_put_fullScreen(IWMPPlayer2 *iface, VARIANT_BOOL fullscreen)
+{
+    WindowsMediaPlayer *This = impl_from_IWMPPlayer2(iface);
+    return WMPPlayer4_put_fullScreen(&This->IWMPPlayer4_iface, fullscreen);
+}
+
+static HRESULT WINAPI WMPPlayer2_get_enableContextMenu(IWMPPlayer2 *iface, VARIANT_BOOL *pbEnableContextMenu)
+{
+    WindowsMediaPlayer *This = impl_from_IWMPPlayer2(iface);
+    return WMPPlayer4_get_enableContextMenu(&This->IWMPPlayer4_iface, pbEnableContextMenu);
+}
+
+static HRESULT WINAPI WMPPlayer2_put_enableContextMenu(IWMPPlayer2 *iface, VARIANT_BOOL enable)
+{
+    WindowsMediaPlayer *This = impl_from_IWMPPlayer2(iface);
+    return WMPPlayer4_put_enableContextMenu(&This->IWMPPlayer4_iface, enable);
+}
+
+static HRESULT WINAPI WMPPlayer2_put_uiMode(IWMPPlayer2 *iface, BSTR mode)
+{
+    WindowsMediaPlayer *This = impl_from_IWMPPlayer2(iface);
+    return WMPPlayer4_put_uiMode(&This->IWMPPlayer4_iface, mode);
+}
+
+static HRESULT WINAPI WMPPlayer2_get_uiMode(IWMPPlayer2 *iface, BSTR *pbstrMode)
+{
+    WindowsMediaPlayer *This = impl_from_IWMPPlayer2(iface);
+    return WMPPlayer4_get_uiMode(&This->IWMPPlayer4_iface, pbstrMode);
+}
+
+static HRESULT WINAPI WMPPlayer2_get_stretchToFit(IWMPPlayer2 *iface, VARIANT_BOOL *enabled)
+{
+    WindowsMediaPlayer *This = CONTAINING_RECORD(iface, WindowsMediaPlayer, IWMPPlayer2_iface);
+    return WMPPlayer4_get_stretchToFit(&This->IWMPPlayer4_iface, enabled);
+}
+
+static HRESULT WINAPI WMPPlayer2_put_stretchToFit(IWMPPlayer2 *iface, VARIANT_BOOL enabled)
+{
+    WindowsMediaPlayer *This = CONTAINING_RECORD(iface, WindowsMediaPlayer, IWMPPlayer2_iface);
+    return WMPPlayer4_put_stretchToFit(&This->IWMPPlayer4_iface, enabled);
+}
+
+static HRESULT WINAPI WMPPlayer2_get_windowlessVideo(IWMPPlayer2 *iface, VARIANT_BOOL *enabled)
+{
+    WindowsMediaPlayer *This = CONTAINING_RECORD(iface, WindowsMediaPlayer, IWMPPlayer2_iface);
+    return WMPPlayer4_get_windowlessVideo(&This->IWMPPlayer4_iface, enabled);
+}
+
+static HRESULT WINAPI WMPPlayer2_put_windowlessVideo(IWMPPlayer2 *iface, VARIANT_BOOL enabled)
+{
+    WindowsMediaPlayer *This = CONTAINING_RECORD(iface, WindowsMediaPlayer, IWMPPlayer2_iface);
+    return WMPPlayer4_put_windowlessVideo(&This->IWMPPlayer4_iface, enabled);
+}
+
+static IWMPPlayer2Vtbl WMPPlayer2Vtbl = {
+    WMPPlayer2_QueryInterface,
+    WMPPlayer2_AddRef,
+    WMPPlayer2_Release,
+    WMPPlayer2_GetTypeInfoCount,
+    WMPPlayer2_GetTypeInfo,
+    WMPPlayer2_GetIDsOfNames,
+    WMPPlayer2_Invoke,
+    WMPPlayer2_close,
+    WMPPlayer2_get_URL,
+    WMPPlayer2_put_URL,
+    WMPPlayer2_get_openState,
+    WMPPlayer2_get_playState,
+    WMPPlayer2_get_controls,
+    WMPPlayer2_get_settings,
+    WMPPlayer2_get_currentMedia,
+    WMPPlayer2_put_currentMedia,
+    WMPPlayer2_get_mediaCollection,
+    WMPPlayer2_get_playlistCollection,
+    WMPPlayer2_get_versionInfo,
+    WMPPlayer2_launchURL,
+    WMPPlayer2_get_network,
+    WMPPlayer2_get_currentPlaylist,
+    WMPPlayer2_put_currentPlaylist,
+    WMPPlayer2_get_cdromCollection,
+    WMPPlayer2_get_closedCaption,
+    WMPPlayer2_get_isOnline,
+    WMPPlayer2_get_Error,
+    WMPPlayer2_get_Status,
+    WMPPlayer2_get_enabled,
+    WMPPlayer2_put_enabled,
+    WMPPlayer2_get_fullScreen,
+    WMPPlayer2_put_fullScreen,
+    WMPPlayer2_get_enableContextMenu,
+    WMPPlayer2_put_enableContextMenu,
+    WMPPlayer2_put_uiMode,
+    WMPPlayer2_get_uiMode,
+    WMPPlayer2_get_stretchToFit,
+    WMPPlayer2_put_stretchToFit,
+    WMPPlayer2_get_windowlessVideo,
+    WMPPlayer2_put_windowlessVideo,
 };
 
 
@@ -1460,6 +1789,41 @@ static HRESULT WINAPI WMPControls_get_isAvailable(IWMPControls *iface, BSTR bstr
     return S_OK;
 }
 
+void update_video_window(WindowsMediaPlayer *wmp)
+{
+    RECT rect;
+    LONG width, height, left = 0, top = 0, native_width, native_height;
+    IBasicVideo *video;
+
+    if (!wmp->video_window || !wmp->hwnd) return;
+    GetClientRect(wmp->hwnd, &rect);
+    width = rect.right;
+    height = rect.bottom;
+    if (!wmp->stretch_to_fit && SUCCEEDED(IGraphBuilder_QueryInterface(wmp->filter_graph,
+            &IID_IBasicVideo, (void **)&video)))
+    {
+        if (SUCCEEDED(IBasicVideo_GetVideoSize(video, &native_width, &native_height))
+                && native_width > 0 && native_height > 0)
+        {
+            if ((LONGLONG)width * native_height > (LONGLONG)height * native_width)
+            {
+                width = (LONGLONG)height * native_width / native_height;
+                left = (rect.right - width) / 2;
+            }
+            else
+            {
+                height = (LONGLONG)width * native_height / native_width;
+                top = (rect.bottom - height) / 2;
+            }
+        }
+        IBasicVideo_Release(video);
+    }
+    IVideoWindow_put_Owner(wmp->video_window, (OAHWND)wmp->hwnd);
+    IVideoWindow_put_WindowStyle(wmp->video_window, WS_CHILD | WS_CLIPSIBLINGS | WS_CLIPCHILDREN);
+    IVideoWindow_SetWindowPosition(wmp->video_window, left, top, width, height);
+    IVideoWindow_put_Visible(wmp->video_window, OATRUE);
+}
+
 static HRESULT WINAPI WMPControls_play(IWMPControls *iface)
 {
     HRESULT hres = S_OK;
@@ -1509,6 +1873,13 @@ static HRESULT WINAPI WMPControls_play(IWMPControls *iface)
             hres = IGraphBuilder_QueryInterface(This->filter_graph, &IID_IBasicAudio, (void**)&This->basic_audio);
         if (SUCCEEDED(hres))
             hres = IWMPSettings_put_volume(&This->IWMPSettings_iface, This->volume);
+        if (SUCCEEDED(hres))
+        {
+            /* Audio-only graphs need not expose a video window. */
+            IGraphBuilder_QueryInterface(This->filter_graph, &IID_IVideoWindow,
+                    (void **)&This->video_window);
+            update_video_window(This);
+        }
 
         if (FAILED(hres))
         {
@@ -1569,6 +1940,13 @@ static HRESULT WINAPI WMPControls_stop(IWMPControls *iface)
     if (!This->filter_graph) {
         return NS_S_WMPCORE_COMMAND_NOT_AVAILABLE;
     }
+    if (This->video_window)
+    {
+        IVideoWindow_put_Visible(This->video_window, OAFALSE);
+        IVideoWindow_put_Owner(This->video_window, 0);
+        IVideoWindow_Release(This->video_window);
+        This->video_window = NULL;
+    }
     if (This->media_control) {
         hres = IMediaControl_Stop(This->media_control);
         IMediaControl_Release(This->media_control);
@@ -1597,8 +1975,13 @@ static HRESULT WINAPI WMPControls_stop(IWMPControls *iface)
 static HRESULT WINAPI WMPControls_pause(IWMPControls *iface)
 {
     WindowsMediaPlayer *This = impl_from_IWMPControls(iface);
-    FIXME("(%p)\n", This);
-    return E_NOTIMPL;
+    HRESULT hr;
+
+    if (!This->media_control) return NS_S_WMPCORE_COMMAND_NOT_AVAILABLE;
+    hr = IMediaControl_Pause(This->media_control);
+    if (SUCCEEDED(hr))
+        update_state(This, DISPID_WMPCOREEVENT_PLAYSTATECHANGE, wmppsPaused);
+    return hr;
 }
 
 static HRESULT WINAPI WMPControls_fastForward(IWMPControls *iface)
@@ -2260,6 +2643,7 @@ BOOL init_player(WindowsMediaPlayer *wmp)
 
     wmp->IWMPPlayer4_iface.lpVtbl = &WMPPlayer4Vtbl;
     wmp->IWMPPlayer_iface.lpVtbl = &WMPPlayerVtbl;
+    wmp->IWMPPlayer2_iface.lpVtbl = &WMPPlayer2Vtbl;
     wmp->IWMPSettings_iface.lpVtbl = &WMPSettingsVtbl;
     wmp->IWMPControls_iface.lpVtbl = &WMPControlsVtbl;
     wmp->IWMPNetwork_iface.lpVtbl = &WMPNetworkVtbl;
@@ -2274,6 +2658,10 @@ BOOL init_player(WindowsMediaPlayer *wmp)
     wmp->invoke_urls = VARIANT_TRUE;
     wmp->auto_start = VARIANT_TRUE;
     wmp->volume = 100;
+    wmp->enabled = VARIANT_TRUE;
+    wmp->enable_context_menu = VARIANT_TRUE;
+    wmp->open_state = wmposPlaylistOpenNoMedia;
+    wmp->play_state = wmppsStopped;
     return TRUE;
 }
 
@@ -2284,6 +2672,7 @@ void destroy_player(WindowsMediaPlayer *wmp)
         IWMPMedia_Release(&wmp->media->IWMPMedia_iface);
     if (wmp->playlist)
         IWMPPlaylist_Release(&wmp->playlist->IWMPPlaylist_iface);
+    SysFreeString(wmp->ui_mode);
     DestroyWindow(wmp->msg_window);
 }
 

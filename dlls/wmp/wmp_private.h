@@ -79,6 +79,7 @@ struct WindowsMediaPlayer {
     IOleControl IOleControl_iface;
     IWMPPlayer4 IWMPPlayer4_iface;
     IWMPPlayer IWMPPlayer_iface;
+    IWMPPlayer2 IWMPPlayer2_iface;
     IWMPSettings IWMPSettings_iface;
     IWMPControls IWMPControls_iface;
     IWMPNetwork IWMPNetwork_iface;
@@ -94,6 +95,10 @@ struct WindowsMediaPlayer {
     VARIANT_BOOL invoke_urls;
     VARIANT_BOOL enable_error_dialogs;
     LONG volume;
+    VARIANT_BOOL enabled, enable_context_menu, stretch_to_fit;
+    BSTR ui_mode;
+    WMPOpenState open_state;
+    WMPPlayState play_state;
 
     ConnectionPoint *wmpocx;
 
@@ -106,6 +111,7 @@ struct WindowsMediaPlayer {
     IMediaEvent* media_event;
     IMediaSeeking* media_seeking;
     IBasicAudio* basic_audio;
+    IVideoWindow *video_window;
 
     /* Async event notification */
     HWND msg_window;
@@ -113,6 +119,7 @@ struct WindowsMediaPlayer {
 
 BOOL init_player(WindowsMediaPlayer*);
 void destroy_player(WindowsMediaPlayer*);
+void update_video_window(WindowsMediaPlayer *wmp);
 WMPMedia *unsafe_impl_from_IWMPMedia(IWMPMedia *iface);
 WMPPlaylist *unsafe_impl_from_IWMPPlaylist(IWMPPlaylist *iface);
 HRESULT create_media_from_url(BSTR url, double duration, IWMPMedia **ppMedia);

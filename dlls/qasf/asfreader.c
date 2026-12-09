@@ -394,10 +394,15 @@ static HRESULT WINAPI media_seeking_ChangeCurrent(IMediaSeeking *iface)
 
     TRACE("iface %p.\n", iface);
 
-    /* Send begin flush commands downstream. */
+    /* Send begin flush commands downstream. Flush every stream, not just the one
+     * whose seeking interface was used, and skip pins that are not connected. */
     for (i = 0; i < filter->stream_count; ++i)
     {
-        if (FAILED(IPin_BeginFlush(stream->source.pin.peer)))
+        IPin *peer = filter->streams[i].source.pin.peer;
+
+        if (!peer)
+            continue;
+        if (FAILED(IPin_BeginFlush(peer)))
             WARN("Failed to BeginFlush for stream %u.\n", i);
     }
 
@@ -407,7 +412,11 @@ static HRESULT WINAPI media_seeking_ChangeCurrent(IMediaSeeking *iface)
     /* Send end flush commands downstream. */
     for (i = 0; i < filter->stream_count; ++i)
     {
-        if (FAILED(IPin_EndFlush(stream->source.pin.peer)))
+        IPin *peer = filter->streams[i].source.pin.peer;
+
+        if (!peer)
+            continue;
+        if (FAILED(IPin_EndFlush(peer)))
             WARN("Failed to EndFlush for stream %u.\n", i);
     }
 
@@ -535,6 +544,16 @@ static HRESULT asf_reader_query_interface(struct strmbase_filter *iface, REFIID 
     if (IsEqualGUID(iid, &IID_IFileSourceFilter))
     {
         *out = &filter->IFileSourceFilter_iface;
+        IUnknown_AddRef((IUnknown *)*out);
+        return S_OK;
+    }
+
+    /* The filter graph only forwards seeking to filters that expose IMediaSeeking
+     * themselves, and returns E_NOTIMPL when it finds none. Seeking always restarts
+     * the whole reader, so any stream's seeking interface can speak for the filter. */
+    if (IsEqualGUID(iid, &IID_IMediaSeeking) && filter->stream_count)
+    {
+        *out = &filter->streams[0].seek.IMediaSeeking_iface;
         IUnknown_AddRef((IUnknown *)*out);
         return S_OK;
     }

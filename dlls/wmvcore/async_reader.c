@@ -416,6 +416,15 @@ static DWORD WINAPI stream_read_thread(void *arg)
             TRACE("Got stream %u buffer with pts %I64d.\n", stream->number, sample->pts);
             list_add_tail(&stream->read_samples, &sample->entry);
         }
+        else if (hr == NS_E_INVALID_REQUEST)
+        {
+            /* wm_reader reports a deselected stream as an invalid request. That is not
+             * a failure, and must not leave a stale error behind: keep the stream
+             * pending so that it resumes once it is selected again. */
+            TRACE("Stream %u is deselected; not reading.\n", stream->number);
+            stream->read_result = E_PENDING;
+            free(sample);
+        }
         else
         {
             WARN("Failed to get stream %u sample, hr %#lx.\n", stream->number, stream->read_result);
@@ -1154,11 +1163,38 @@ static HRESULT WINAPI WMReaderAdvanced_SetStreamsSelected(IWMReaderAdvanced6 *if
         WORD count, WORD *stream_numbers, WMT_STREAM_SELECTION *selections)
 {
     struct async_reader *reader = impl_from_IWMReaderAdvanced6(iface);
+    HRESULT hr;
+    WORD i;
 
     TRACE("reader %p, count %u, stream_numbers %p, selections %p.\n",
             reader, count, stream_numbers, selections);
 
-    return IWMSyncReader2_SetStreamsSelected(reader->reader, count, stream_numbers, selections);
+    if (FAILED(hr = IWMSyncReader2_SetStreamsSelected(reader->reader, count, stream_numbers, selections)))
+        return hr;
+
+    if (!reader->streams)
+        return S_OK;
+
+    /* A deselected stream has no pending read, so it would stay starved forever once
+     * the application selects it again. Re-arm the streams that were just selected. */
+    EnterCriticalSection(&reader->callback_cs);
+    for (i = 0; i < count; ++i)
+    {
+        struct stream *stream;
+
+        if (selections[i] == WMT_OFF || !stream_numbers[i]
+                || (unsigned int)stream_numbers[i] > reader->stream_count)
+            continue;
+
+        stream = reader->streams + stream_numbers[i] - 1;
+        if (!stream->running || stream->read_requested || !list_empty(&stream->read_samples))
+            continue;
+
+        stream_request_read(stream);
+    }
+    LeaveCriticalSection(&reader->callback_cs);
+
+    return S_OK;
 }
 
 static HRESULT WINAPI WMReaderAdvanced_GetStreamSelected(IWMReaderAdvanced6 *iface,

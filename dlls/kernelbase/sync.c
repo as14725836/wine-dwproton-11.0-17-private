@@ -39,7 +39,6 @@
 #include "wine/debug.h"
 
 WINE_DEFAULT_DEBUG_CHANNEL(sync);
-WINE_DECLARE_DEBUG_CHANNEL(chaosdbg);
 
 static const struct _KUSER_SHARED_DATA *user_shared_data = (struct _KUSER_SHARED_DATA *)0x7ffe0000;
 
@@ -78,10 +77,6 @@ NTSTATUS WINAPI BaseGetNamedObjectDirectory( HANDLE *dir )
         RtlInitUnicodeString( &str, buffer );
         InitializeObjectAttributes(&attr, &str, 0, 0, NULL);
         status = NtOpenDirectoryObject( &dir, DIRECTORY_CREATE_OBJECT|DIRECTORY_TRAVERSE, &attr );
-        ERR_(chaosdbg)( "pid=%04x session=%u dir=%s status=%#x\n",
-                        (unsigned int)GetCurrentProcessId(),
-                        (unsigned int)NtCurrentTeb()->Peb->SessionId,
-                        debugstr_w(buffer), (unsigned int)status );
         if (!status && InterlockedCompareExchangePointer( &handle, dir, 0 ) != 0)
         {
             /* someone beat us here... */
@@ -1095,12 +1090,6 @@ HANDLE WINAPI DECLSPEC_HOTPATCH CreateFileMappingW( HANDLE file, LPSECURITY_ATTR
     get_create_object_attributes( &attr, &nameW, sa, name );
 
     status = NtCreateSection( &ret, access, &attr, &size, protect, sec_type, file );
-    if (name)
-        ERR_(chaosdbg)( "pid=%04x CreateFileMappingW name=%s size=%u protect=%#x type=%#x"
-                        " handle=%p status=%#x%s\n", (unsigned int)GetCurrentProcessId(),
-                        debugstr_w(name), (unsigned int)size.u.LowPart, (unsigned int)protect,
-                        (unsigned int)sec_type, ret, (unsigned int)status,
-                        status == STATUS_OBJECT_NAME_EXISTS ? " (already existed)" : "" );
     if (status == STATUS_OBJECT_NAME_EXISTS)
         SetLastError( ERROR_ALREADY_EXISTS );
     else

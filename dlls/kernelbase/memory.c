@@ -38,7 +38,6 @@
 #include "wine/debug.h"
 
 WINE_DEFAULT_DEBUG_CHANNEL(heap);
-WINE_DECLARE_DEBUG_CHANNEL(chaosdbg);
 WINE_DECLARE_DEBUG_CHANNEL(virtual);
 WINE_DECLARE_DEBUG_CHANNEL(globalmem);
 
@@ -345,11 +344,6 @@ LPVOID WINAPI DECLSPEC_HOTPATCH MapViewOfFileEx( HANDLE handle, DWORD access, DW
         SetLastError( RtlNtStatusToDosError(status) );
         addr = NULL;
     }
-    if (addr && (access & FILE_MAP_READ) && count >= 2 * sizeof(DWORD))
-        ERR_(chaosdbg)( "pid=%04x MapViewOfFileEx handle=%p addr=%p size=%lu"
-                        " bytes=%08x %08x\n", (unsigned int)GetCurrentProcessId(), handle, addr,
-                        (unsigned long)count, (unsigned int)*(const DWORD *)addr,
-                        (unsigned int)*((const DWORD *)addr + 1) );
     return addr;
 }
 
@@ -428,18 +422,6 @@ BOOL WINAPI DECLSPEC_HOTPATCH UnmapViewOfFile( const void *addr )
             SetLastError( ERROR_INVALID_ADDRESS );
             return FALSE;
         }
-    }
-    if (addr)
-    {
-        MEMORY_BASIC_INFORMATION info;
-
-        if (VirtualQuery( addr, &info, sizeof(info) ) && info.State == MEM_COMMIT &&
-            (info.Protect & (PAGE_READONLY | PAGE_READWRITE | PAGE_WRITECOPY |
-                             PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY)))
-            ERR_(chaosdbg)( "pid=%04x UnmapViewOfFile addr=%p bytes=%08x %08x\n",
-                            (unsigned int)GetCurrentProcessId(), addr,
-                            (unsigned int)*(const DWORD *)addr,
-                            (unsigned int)*((const DWORD *)addr + 1) );
     }
     return set_ntstatus( NtUnmapViewOfSection( GetCurrentProcess(), (void *)addr ));
 }

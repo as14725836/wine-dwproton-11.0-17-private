@@ -1653,6 +1653,29 @@ LONG WINAPI /* DECLSPEC_HOTPATCH */ GetPackageFamilyName( HANDLE process, UINT32
 }
 
 /***********************************************************************
+ *         FindPackagesByPackageFamily   (kernelbase.@)
+ *
+ * No packages are installed here, as GetPackagesByPackageFamily says too. A program that
+ * looks the function up by name and does not find it can refuse to start: EA SPORTS FC 27's
+ * activation logs "Missing DLL: KERNEL32.dll Function: FindPackagesByPackageFamily" and the
+ * game ends with "There is a problem with your game's setup" (2026-11-23).
+ */
+LONG WINAPI DECLSPEC_HOTPATCH FindPackagesByPackageFamily(const WCHAR *family_name, UINT32 filters, UINT32 *count,
+                                                          WCHAR **full_names, UINT32 *buffer_len, WCHAR *buffer,
+                                                          UINT32 *properties)
+{
+    FIXME( "(%s %#x %p %p %p %p %p): stub\n", debugstr_w(family_name), filters, count, full_names,
+           buffer_len, buffer, properties );
+
+    if (!count || !buffer_len)
+        return ERROR_INVALID_PARAMETER;
+
+    *count = 0;
+    *buffer_len = 0;
+    return ERROR_SUCCESS;
+}
+
+/***********************************************************************
  *         GetPackagePathByFullName   (kernelbase.@)
  */
 LONG WINAPI GetPackagePathByFullName(const WCHAR *name, UINT32 *len, WCHAR *path)

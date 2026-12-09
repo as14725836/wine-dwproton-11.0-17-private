@@ -589,8 +589,12 @@ static HRESULT asf_reader_init_stream(struct strmbase_filter *iface)
             break;
         }
 
-        if (FAILED(hr = IWMReaderAdvanced2_SetAllocateForOutput(reader_advanced, i,
-                !compressed && !IsEqualGUID(&stream->source.pin.mt.majortype, &MEDIATYPE_Video))))
+        /* Uncompressed streams are delivered through IWMReaderCallback::OnSample, and the
+         * buffer they are delivered in comes from IWMReaderCallbackAdvanced::AllocateForOutput.
+         * Ask the reader to allocate through this filter for every uncompressed stream, video
+         * included. Otherwise the reader hands us buffers of its own, reader_callback_OnSample()
+         * cannot unwrap them and discards every sample, so video never reaches the renderer. */
+        if (FAILED(hr = IWMReaderAdvanced2_SetAllocateForOutput(reader_advanced, i, !compressed)))
         {
             WARN("Failed to enable allocation for stream %u, hr %#lx\n", i, hr);
             break;

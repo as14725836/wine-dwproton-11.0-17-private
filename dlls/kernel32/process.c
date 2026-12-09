@@ -92,8 +92,6 @@ UINT WINAPI DECLSPEC_HOTPATCH WinExec( LPCSTR lpCmdLine, UINT nCmdShow )
     if (CreateProcessA( NULL, cmdline, NULL, NULL, FALSE,
                         0, NULL, NULL, &startup, &info ))
     {
-        /* Give 30 seconds to the app to come up */
-        if (wait_input_idle) wait_input_idle( info.hProcess, 30000 );
         ret = 33;
         /* Close off the handles */
         CloseHandle( info.hThread );

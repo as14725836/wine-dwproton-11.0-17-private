@@ -3807,57 +3807,27 @@ static BOOL use_advance_fix(void)
     advance_fix_mode = !!value;
     return advance_fix_mode;
 }
-/* Probe knob: extra pixels added to every glyph advance, so that the way an
- * application that lays text out by itself consumes our metrics can be measured
- * without rebuilding wine. The value is read as a 16 bit signed number, so
- * 65535 means -1 and 65534 means -2.
- * HKCU\Software\Wine\Fonts\GlyphAdvanceExtra */
-static int advance_extra_cache = -1000;
-
-static int get_advance_extra(void)
-{
-    char value_buffer[FIELD_OFFSET(KEY_VALUE_PARTIAL_INFORMATION, Data[12 * sizeof(WCHAR)])];
-    KEY_VALUE_PARTIAL_INFORMATION *info = (void *)value_buffer;
-    DWORD value = 0;
-
-    if (advance_extra_cache != -1000) return advance_extra_cache;
-    if (!wine_fonts_key) return 0;  /* options key not open yet, don't cache */
-    if (query_reg_ascii_value( wine_fonts_key, "GlyphAdvanceExtra", info, sizeof(value_buffer) ))
-    {
-        if (info->Type == REG_DWORD) memcpy( &value, info->Data, sizeof(value) );
-        else value = wcstol( (const WCHAR *)info->Data, NULL, 10 );
-    }
-    advance_extra_cache = (SHORT)(value & 0xffff);
-    return advance_extra_cache;
-}
 
 /* The total advance is abcA + abcB + abcC, so a negative abcC means the ink is
  * wider than the space the glyph is allowed to occupy. Give that slack back to
  * abcB, which keeps the right side bearing semantics for well formed glyphs. */
 static void fix_overlapping_advance( struct gdi_font *font, GLYPHMETRICS *gm, ABC *abc )
 {
-    int pad = 0, limit, total;
+    int pad, limit;
 
-    if (abc->abcC < 0 && use_advance_fix())
-    {
-        /* -abcC is what is missing for the ink to fit, one extra pixel is the gap
-         * we want to keep between two glyphs that would otherwise touch. */
-        pad = -abc->abcC + 1;
-        limit = font->ppem > 0 ? font->ppem / 2 : 8;
-        if (pad > limit) pad = limit;
-    }
-    total = pad + get_advance_extra();
-    if (!total) return;
+    if (abc->abcC >= 0) return;   /* ink already fits in the advance */
+    if (!use_advance_fix()) return;
 
-    /* never let an advance or a right side bearing collapse onto zero */
-    if (gm->gmCellIncX + total < 1) total = 1 - gm->gmCellIncX;
-    if (abc->abcB + total < 1) total = 1 - abc->abcB;
-    if (!total) return;
+    /* -abcC is what is missing for the ink to fit, one extra pixel is the gap
+     * we want to keep between two glyphs that would otherwise touch. */
+    pad = -abc->abcC + 1;
+    limit = font->ppem > 0 ? font->ppem / 2 : 8;
+    if (pad > limit) pad = limit;
 
-    abc->abcB += total;
-    gm->gmCellIncX += total;
+    abc->abcB += pad;
+    gm->gmCellIncX += pad;
     TRACE( "widened advance of %s by %d, abc %d,%u,%d gm %u,%u\n",
-           debugstr_w( font->lf.lfFaceName ), total, abc->abcA, abc->abcB, abc->abcC,
+           debugstr_w( font->lf.lfFaceName ), pad, abc->abcA, abc->abcB, abc->abcC,
            gm->gmBlackBoxX, gm->gmBlackBoxY );
 }
 

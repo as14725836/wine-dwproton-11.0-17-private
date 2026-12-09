@@ -4086,22 +4086,29 @@ static DWORD font_GetGlyphIndices( PHYSDEV dev, const WCHAR *str, INT count, WOR
  * Clearing a few columns on each side of the bitmap restores a visual gap
  * without changing any metric the engine may rely on.
  *
- * HKCU\Software\Wine\Fonts\GlyphInkInset = DWORD columns to clear on each
- * side (0 or absent = disabled, capped at 16).
+ * WINE_GLYPH_INK_INSET = columns to clear on each side (capped at 16).
+ * HKCU\Software\Wine\Fonts\GlyphInkInset = DWORD fallback when no env var is
+ * set. Either way 0 or absent means disabled.
  */
 static int glyph_ink_inset_cache = -1;
 static UINT get_glyph_ink_inset(void)
 {
     char value_buffer[FIELD_OFFSET(KEY_VALUE_PARTIAL_INFORMATION, Data[8])];
     KEY_VALUE_PARTIAL_INFORMATION *info = (void *)value_buffer;
-    DWORD value = 0;
+    const char *env;
+    int value = 0;
 
     if (glyph_ink_inset_cache != -1) return glyph_ink_inset_cache;
-    if (!wine_fonts_key) return 0;  /* options key not open yet, don't cache */
-    if (query_reg_ascii_value( wine_fonts_key, "GlyphInkInset", info, sizeof(value_buffer) ) &&
-        info->Type == REG_DWORD)
-        memcpy( &value, info->Data, sizeof(value) );
-    glyph_ink_inset_cache = (int)min( value, 16u );
+    if ((env = getenv( "WINE_GLYPH_INK_INSET" )))
+        value = strtol( env, NULL, 10 );
+    else
+    {
+        if (!wine_fonts_key) return 0;  /* options key not open yet, don't cache */
+        if (query_reg_ascii_value( wine_fonts_key, "GlyphInkInset", info, sizeof(value_buffer) ) &&
+            info->Type == REG_DWORD)
+            memcpy( &value, info->Data, sizeof(value) );
+    }
+    glyph_ink_inset_cache = min( max( value, 0 ), 16 );
     return glyph_ink_inset_cache;
 }
 

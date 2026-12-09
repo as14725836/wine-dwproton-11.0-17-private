@@ -4078,6 +4078,68 @@ static DWORD font_GetGlyphIndices( PHYSDEV dev, const WCHAR *str, INT count, WOR
 
 
 /*************************************************************
+ * glyph ink inset
+ *
+ * Some engines lay out text themselves using the bitmaps returned by
+ * GetGlyphOutline, but ignore the glyph advance. When the ink is tightly
+ * fitted to the cell, neighbouring glyphs touch and look overlapped.
+ * Clearing a few columns on each side of the bitmap restores a visual gap
+ * without changing any metric the engine may rely on.
+ *
+ * HKCU\Software\Wine\Fonts\GlyphInkInset = DWORD columns to clear on each
+ * side (0 or absent = disabled, capped at 16).
+ */
+static int glyph_ink_inset_cache = -1;
+static UINT get_glyph_ink_inset(void)
+{
+    char value_buffer[FIELD_OFFSET(KEY_VALUE_PARTIAL_INFORMATION, Data[8])];
+    KEY_VALUE_PARTIAL_INFORMATION *info = (void *)value_buffer;
+    DWORD value = 0;
+
+    if (glyph_ink_inset_cache != -1) return glyph_ink_inset_cache;
+    if (!wine_fonts_key) return 0;  /* options key not open yet, don't cache */
+    if (query_reg_ascii_value( wine_fonts_key, "GlyphInkInset", info, sizeof(value_buffer) ) &&
+        info->Type == REG_DWORD)
+        memcpy( &value, info->Data, sizeof(value) );
+    glyph_ink_inset_cache = (int)min( value, 16u );
+    return glyph_ink_inset_cache;
+}
+
+/* Grayscale glyph bitmaps are one byte per pixel, pitch = align4(width). */
+static void inset_glyph_bitmap( UINT format, const GLYPHMETRICS *gm, DWORD buflen, void *buf )
+{
+    UINT inset = get_glyph_ink_inset();
+    DWORD width, height, pitch, row, col;
+    BYTE *ptr;
+
+    if (!inset || !buf || !gm) return;
+    switch (format & ~(GGO_UNHINTED | GGO_GLYPH_INDEX))
+    {
+    case GGO_GRAY2_BITMAP:
+    case GGO_GRAY4_BITMAP:
+    case GGO_GRAY8_BITMAP:
+    case WINE_GGO_GRAY16_BITMAP:
+        break;
+    default:
+        return;
+    }
+    width = gm->gmBlackBoxX;
+    height = gm->gmBlackBoxY;
+    pitch = (width + 3) & ~3;
+    if (!width || !height || inset * 2 >= width || pitch * height > buflen) return;
+    for (row = 0; row < height; row++)
+    {
+        ptr = (BYTE *)buf + row * pitch;
+        for (col = 0; col < inset; col++)
+        {
+            ptr[col] = 0;
+            ptr[width - 1 - col] = 0;
+        }
+    }
+    TRACE( "cleared %u columns on each side of a %ux%u glyph bitmap\n", inset, width, height );
+}
+
+/*************************************************************
  * font_GetGlyphOutline
  */
 static DWORD font_GetGlyphOutline( PHYSDEV dev, UINT glyph, UINT format,
@@ -4093,6 +4155,8 @@ static DWORD font_GetGlyphOutline( PHYSDEV dev, UINT glyph, UINT format,
     }
     pthread_mutex_lock( &font_lock );
     ret = get_glyph_outline( physdev->font, glyph, format, gm, NULL, buflen, buf, mat, physdev->aa_flags );
+    if (ret != GDI_ERROR && buf)
+        inset_glyph_bitmap( format, gm, buflen, buf );
     pthread_mutex_unlock( &font_lock );
     return ret;
 }

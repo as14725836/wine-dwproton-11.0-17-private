@@ -1691,25 +1691,18 @@ static HRESULT video_decoder_create_with_types(const GUID *const *input_types, U
         goto failed;
     if (FAILED(hr = MFCreateAttributes(&decoder->attributes, 16)))
         goto failed;
+    /* This decoder always outputs system memory 2D buffers: init_allocator() never
+     * gives the sample allocator a DXGI or D3D9 device manager, so it falls back to
+     * MFCreate2DMediaBuffer() and the resulting buffers only implement IMF2DBuffer.
+     * Advertising D3D awareness makes clients such as UE5's Electra pick a hardware
+     * path and request IMFDXGIBuffer, which cannot be satisfied, so decoding fails
+     * where a software fallback would have worked. */
     if (FAILED(hr = IMFAttributes_SetUINT32(decoder->attributes, &MF_LOW_LATENCY, FALSE))
-            || FAILED(hr = IMFAttributes_SetUINT32(decoder->attributes, &MF_SA_D3D_AWARE, TRUE))
-            || FAILED(hr = IMFAttributes_SetUINT32(decoder->attributes, &MF_SA_D3D11_AWARE, TRUE))
+            || FAILED(hr = IMFAttributes_SetUINT32(decoder->attributes, &MF_SA_D3D_AWARE, FALSE))
+            || FAILED(hr = IMFAttributes_SetUINT32(decoder->attributes, &MF_SA_D3D11_AWARE, FALSE))
             || FAILED(hr = IMFAttributes_SetUINT32(decoder->attributes,
                     &MFT_DECODER_EXPOSE_OUTPUT_TYPES_IN_NATIVE_ORDER, FALSE)))
         goto failed;
-
-    {
-        const char *sgi;
-        if ((sgi = getenv("SteamGameId")) && (
-                !strcmp(sgi, "2009100")
-                || !strcmp(sgi, "2555360")
-                || !strcmp(sgi, "4115450")
-            ))
-        {
-            FIXME("HACK: setting MF_SA_D3D11_AWARE to FALSE.\n");
-            IMFAttributes_SetUINT32(decoder->attributes, &MF_SA_D3D11_AWARE, FALSE);
-        }
-    }
 
     if (FAILED(hr = MFCreateAttributes(&decoder->output_attributes, 0)))
         goto failed;

@@ -429,11 +429,18 @@ BOOL WINAPI DECLSPEC_HOTPATCH UnmapViewOfFile( const void *addr )
             return FALSE;
         }
     }
-    if (addr && !IsBadReadPtr( addr, 2 * sizeof(DWORD) ))
-        ERR_(chaosdbg)( "pid=%04x UnmapViewOfFile addr=%p bytes=%08x %08x\n",
-                        (unsigned int)GetCurrentProcessId(), addr,
-                        (unsigned int)*(const DWORD *)addr,
-                        (unsigned int)*((const DWORD *)addr + 1) );
+    if (addr)
+    {
+        MEMORY_BASIC_INFORMATION info;
+
+        if (VirtualQuery( addr, &info, sizeof(info) ) && info.State == MEM_COMMIT &&
+            (info.Protect & (PAGE_READONLY | PAGE_READWRITE | PAGE_WRITECOPY |
+                             PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY)))
+            ERR_(chaosdbg)( "pid=%04x UnmapViewOfFile addr=%p bytes=%08x %08x\n",
+                            (unsigned int)GetCurrentProcessId(), addr,
+                            (unsigned int)*(const DWORD *)addr,
+                            (unsigned int)*((const DWORD *)addr + 1) );
+    }
     return set_ntstatus( NtUnmapViewOfSection( GetCurrentProcess(), (void *)addr ));
 }
 

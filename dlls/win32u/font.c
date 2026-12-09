@@ -4156,11 +4156,6 @@ static DWORD font_GetGlyphOutline( PHYSDEV dev, UINT glyph, UINT format,
     pthread_mutex_lock( &font_lock );
     ret = get_glyph_outline( physdev->font, glyph, format, gm, NULL, buflen, buf, mat, physdev->aa_flags );
     pthread_mutex_unlock( &font_lock );
-    if (ret != GDI_ERROR && gm)
-        TRACE( "ggo glyph %04x fmt %x ppem %u cs %u ink %ux%u org %d,%d inc %d,%d mat %d\n",
-               glyph, format, physdev->font->ppem, physdev->font->charset,
-               gm->gmBlackBoxX, gm->gmBlackBoxY, gm->gmptGlyphOrigin.x, gm->gmptGlyphOrigin.y,
-               gm->gmCellIncX, gm->gmCellIncY, mat != NULL );
     return ret;
 }
 

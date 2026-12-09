@@ -51,6 +51,10 @@ static HKEY wine_fonts_key;
 static HKEY wine_fonts_cache_key;
 HKEY hkcu_key;
 
+/* Whether to widen the advance of glyphs whose ink box overflows it, see
+ * fix_overlapping_advance(). -1 means "not read from registry yet". */
+static int advance_fix_mode = -1;
+
 struct font_physdev
 {
     struct gdi_physdev dev;
@@ -3775,6 +3779,58 @@ static UINT get_glyph_index_linked( struct gdi_font **font, UINT glyph )
     return 0;
 }
 
+/* Some converted CJK fonts (and a few poorly built TrueType fonts) give a glyph
+ * an ink box that is wider than its advance width, so that consecutive
+ * characters overlap. Windows does nothing about this, but the result is
+ * unreadable, so we widen the advance by just enough for the ink to fit.
+ *
+ * This only ever *increases* an advance, and only for glyphs whose ink would
+ * otherwise overflow their own cell. Fonts that rely on a designed overhang
+ * (italics, kerning pairs, ligatures, connected scripts) therefore keep their
+ * metrics as long as the ink already fits inside the advance. Since the advance
+ * only grows, measuring and drawing stay consistent with each other.
+ *
+ * HKCU\Software\Wine\Fonts\AutoAdvanceFix = 0 disables the adjustment. */
+static BOOL use_advance_fix(void)
+{
+    char value_buffer[FIELD_OFFSET(KEY_VALUE_PARTIAL_INFORMATION, Data[12 * sizeof(WCHAR)])];
+    KEY_VALUE_PARTIAL_INFORMATION *info = (void *)value_buffer;
+    DWORD value = 1;
+
+    if (advance_fix_mode >= 0) return advance_fix_mode;
+    if (!wine_fonts_key) return TRUE;  /* no options key yet, keep the default */
+    if (query_reg_ascii_value( wine_fonts_key, "AutoAdvanceFix", info, sizeof(value_buffer) ))
+    {
+        if (info->Type == REG_DWORD) memcpy( &value, info->Data, sizeof(value) );
+        else value = wcstol( (const WCHAR *)info->Data, NULL, 10 );
+    }
+    advance_fix_mode = !!value;
+    return advance_fix_mode;
+}
+
+/* The total advance is abcA + abcB + abcC, so a negative abcC means the ink is
+ * wider than the space the glyph is allowed to occupy. Give that slack back to
+ * abcB, which keeps the right side bearing semantics for well formed glyphs. */
+static void fix_overlapping_advance( struct gdi_font *font, GLYPHMETRICS *gm, ABC *abc )
+{
+    int pad, limit;
+
+    if (abc->abcC >= 0) return;   /* ink already fits in the advance */
+    if (!use_advance_fix()) return;
+
+    /* -abcC is what is missing for the ink to fit, one extra pixel is the gap
+     * we want to keep between two glyphs that would otherwise touch. */
+    pad = -abc->abcC + 1;
+    limit = font->ppem > 0 ? font->ppem / 2 : 8;
+    if (pad > limit) pad = limit;
+
+    abc->abcB += pad;
+    gm->gmCellIncX += pad;
+    TRACE( "widened advance of %s by %d, abc %d,%u,%d gm %u,%u\n",
+           debugstr_w( font->lf.lfFaceName ), pad, abc->abcA, abc->abcB, abc->abcC,
+           gm->gmBlackBoxX, gm->gmBlackBoxY );
+}
+
 static DWORD get_glyph_outline( struct gdi_font *font, UINT glyph, UINT format,
                                 GLYPHMETRICS *gm_ret, ABC *abc_ret, DWORD buflen, void *buf,
                                 const MAT2 *mat, UINT aa_flags )
@@ -3818,6 +3874,12 @@ static DWORD get_glyph_outline( struct gdi_font *font, UINT glyph, UINT format,
         set_gdi_font_glyph_metrics( font, index, &gm, &abc );
 
 done:
+    /* The cached metrics above are stored as the font backend returned them, so
+     * this has to run on the way out for cached and freshly loaded glyphs alike.
+     * Transformed glyphs (rotation, vertical text, synthetic italic) are left
+     * alone: their bearings are projections, where a negative right side bearing
+     * is normal rather than a sign of an overflowing glyph. */
+    if (!mat && !tategaki) fix_overlapping_advance( font, &gm, &abc );
     if (gm_ret) *gm_ret = gm;
     if (abc_ret) *abc_ret = abc;
     return ret;

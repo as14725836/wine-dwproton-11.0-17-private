@@ -737,7 +737,11 @@ static HRESULT d3d9_surface_buffer_lock(struct buffer *buffer, MF2DBuffer_LockFl
         if (buffer_start)
             *buffer_start = *scanline0;
         if (buffer_length)
-            *buffer_length = buffer->d3d9_surface.rect.Pitch * buffer->_2d.height;
+            /* Lock2DSize() must report the full plane size, including the chroma
+             * planes of interleaved YUV formats.  Pitch * height only covers
+             * the luma plane, which makes consumers allocate too small an
+             * output buffer. */
+            *buffer_length = buffer->max_length;
     }
 
     return hr;

@@ -1763,36 +1763,6 @@ DWORD WINAPI DECLSPEC_HOTPATCH GetFileAttributesA( LPCSTR name )
 
 
 /**************************************************************************
- *      is_siglus_patch_loaded
- *
- * SiglusUniversalPatch.dll gates its whole PROCESS_ATTACH patch path on the
- * presence of "./SiglusCfg.ini".  Under Wine the process CWD is often not the
- * game directory, so that relative lookup fails and the DLL silently does
- * nothing (the NOP patch is never written).  Let the compatibility shim in
- * GetFileAttributesW() recognize that loaded patch module.
- */
-static BOOL is_siglus_patch_loaded( LPCWSTR name )
-{
-    static const WCHAR config_a[] = L"./SiglusCfg.ini";
-    static const WCHAR config_b[] = L".\\SiglusCfg.ini";
-    static const WCHAR patch_name[] = L"SiglusUniversalPatch.dll";
-    static const WCHAR wine_name[] = L"SiglusUniversalPatch_wine.dll";
-    HMODULE module = NULL;
-    UNICODE_STRING str;
-
-    if (wcsicmp( name, config_a ) && wcsicmp( name, config_b )) return FALSE;
-
-    RtlInitUnicodeString( &str, patch_name );
-    if (!LdrGetDllHandle( NULL, 0, &str, &module ) && module) return TRUE;
-
-    RtlInitUnicodeString( &str, wine_name );
-    if (!LdrGetDllHandle( NULL, 0, &str, &module ) && module) return TRUE;
-
-    return FALSE;
-}
-
-
-/**************************************************************************
  *	GetFileAttributesW   (kernelbase.@)
  */
 DWORD WINAPI DECLSPEC_HOTPATCH GetFileAttributesW( LPCWSTR name )
@@ -1815,13 +1785,6 @@ DWORD WINAPI DECLSPEC_HOTPATCH GetFileAttributesW( LPCWSTR name )
     RtlFreeUnicodeString( &nt_name );
 
     if (status == STATUS_SUCCESS) return info.FileAttributes;
-
-    /* Compatibility shim for SiglusUniversalPatch.dll, see is_siglus_patch_loaded(). */
-    if (is_siglus_patch_loaded( name ))
-    {
-        TRACE( "pretending ./SiglusCfg.ini exists for SiglusUniversalPatch.dll\n" );
-        return FILE_ATTRIBUTE_ARCHIVE;
-    }
 
     /* NtQueryAttributesFile fails on devices, but GetFileAttributesW succeeds */
     if (RtlIsDosDeviceName_U( name )) return FILE_ATTRIBUTE_ARCHIVE;

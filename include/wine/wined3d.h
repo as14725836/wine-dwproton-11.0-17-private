@@ -2367,6 +2367,7 @@ BOOL __cdecl wined3d_register_window(struct wined3d *wined3d, HWND window,
 HRESULT __cdecl wined3d_restore_display_modes(struct wined3d *wined3d);
 void __cdecl wined3d_unregister_windows(struct wined3d *wined3d);
 
+BOOL __cdecl wined3d_adapter_is_broken_present(const struct wined3d_adapter *adapter);
 HRESULT __cdecl wined3d_adapter_get_identifier(const struct wined3d_adapter *adapter,
         uint32_t flags, struct wined3d_adapter_identifier *identifier);
 struct wined3d_output * __cdecl wined3d_adapter_get_output(const struct wined3d_adapter *adapter,

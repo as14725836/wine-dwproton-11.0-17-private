@@ -3381,6 +3381,17 @@ static BOOL wined3d_adapter_init_gl_caps(struct wined3d_adapter_gl *adapter_gl,
         return FALSE;
     }
 
+    /* Zink (Mesa OpenGL-over-Vulkan), notably with Turnip on Android, silently
+     * drops presents: the call succeeds but nothing reaches the X window.
+     * Detect from GL_RENDERER so DDraw can pick the GDI frontbuffer path. */
+    if (strstr(gl_renderer_str, "zink") || strstr(gl_renderer_str, "Zink")
+            || strstr(gl_renderer_str, "turnip") || strstr(gl_renderer_str, "TURNIP"))
+    {
+        adapter->broken_swapchain_present = TRUE;
+        WARN("Detected broken swapchain present renderer (%s); DDraw uses GDI frontbuffer path.\n",
+                debugstr_a(gl_renderer_str));
+    }
+
     gl_vendor_str = (const char *)gl_info->gl_ops.gl.p_glGetString(GL_VENDOR);
     TRACE("GL_VENDOR: %s.\n", debugstr_a(gl_vendor_str));
     if (!gl_vendor_str)

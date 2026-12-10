@@ -1027,6 +1027,12 @@ UINT CDECL wined3d_get_adapter_count(const struct wined3d *wined3d)
     return wined3d->adapter_count;
 }
 
+BOOL CDECL wined3d_adapter_is_broken_present(const struct wined3d_adapter *adapter)
+{
+    TRACE("adapter %p, broken %d.\n", adapter, adapter->broken_swapchain_present);
+    return adapter->broken_swapchain_present;
+}
+
 struct wined3d_output * CDECL wined3d_adapter_get_output(const struct wined3d_adapter *adapter,
         unsigned int idx)
 {

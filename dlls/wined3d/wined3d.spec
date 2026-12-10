@@ -11,6 +11,7 @@
 @ cdecl wined3d_decref(ptr)
 @ cdecl wined3d_get_adapter(ptr long)
 @ cdecl wined3d_get_adapter_count(ptr)
+@ cdecl wined3d_adapter_is_broken_present(ptr)
 @ cdecl wined3d_get_device_caps(ptr long ptr)
 @ cdecl wined3d_get_renderer()
 @ cdecl wined3d_incref(ptr)

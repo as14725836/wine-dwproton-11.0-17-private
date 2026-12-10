@@ -151,12 +151,12 @@ HRESULT ddraw_surface_update_frontbuffer(struct ddraw_surface *surface,
      * frame, which means that the GDI drawing can only work correctly 50% of
      * the time. Testing the game Windows 98 shows this exact behaviour; the
      * buttons often fail to highlight correctly when you mouse over them. */
-    /* On some GL drivers (notably Zink/Turnip on Android) the swapchain
-     * present path completes without errors but never reaches the X window,
-     * leaving the screen black while audio keeps playing. Force the GDI
-     * BitBlt frontbuffer path, which is known to work on those setups.
-     * Set WINED3D_DDRAW_FORCE_GDI_DISABLE to restore the swapchain path. */
-    if (!getenv("WINED3D_DDRAW_FORCE_GDI_DISABLE"))
+    /* Zink/Turnip (Android) silently drops presents; auto-detect via wined3d
+     * and use the GDI frontbuffer path there. WINED3D_DDRAW_FORCE_GDI forces
+     * it, WINED3D_DDRAW_FORCE_GDI_DISABLE disables it. */
+    if (getenv("WINED3D_DDRAW_FORCE_GDI")
+            || (!getenv("WINED3D_DDRAW_FORCE_GDI_DISABLE")
+                && wined3d_adapter_is_broken_present(ddraw->wined3d_adapter)))
         goto gdi_path;
     if (ddraw->swapchain_window && (!(ddraw->cooperative_level & DDSCL_EXCLUSIVE)
             || ddraw->swapchain_window == GetForegroundWindow() || ddraw_gdi_is_front(ddraw)))

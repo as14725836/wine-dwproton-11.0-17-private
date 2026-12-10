@@ -2602,6 +2602,7 @@ struct wined3d_adapter
     struct wined3d_driver_info driver_info;
     struct wined3d_output *outputs;
     SIZE_T output_count, outputs_size;
+    BOOL broken_swapchain_present; /* Zink/Turnip: present succeeds but never reaches the X window. */
     D3DKMT_HANDLE kmt_adapter;
     UINT64 vram_bytes_used;
     GUID driver_uuid;

@@ -815,21 +815,36 @@ static NTSTATUS build_import_name( WINE_MODREF *importer, WCHAR buffer[256], con
 
 /**********************************************************************
  *	    append_dll_ext
+ *
+ * Build a NUL-terminated copy of the dll name, adding a .dll extension when
+ * needed.  UNICODE_STRING buffers are not guaranteed to be NUL-terminated,
+ * so all scans must respect the explicit Length.
  */
-static WCHAR *append_dll_ext( const WCHAR *name )
+static WCHAR *append_dll_ext( const UNICODE_STRING *name )
 {
-    const WCHAR *ext = wcsrchr( name, '.' );
+    const WCHAR *buffer = name->Buffer;
+    const WCHAR *end = buffer + name->Length / sizeof(WCHAR);
+    const WCHAR *ptr, *ext = NULL;
+    WCHAR *ret;
+    ULONG len = name->Length / sizeof(WCHAR);
 
-    if (!ext || wcschr( ext, '/' ) || wcschr( ext, '\\'))
+    if (!buffer) return NULL;
+    for (ptr = buffer; ptr < end; ptr++)
     {
-        WCHAR *ret = RtlAllocateHeap( GetProcessHeap(), 0,
-                                      wcslen(name) * sizeof(WCHAR) + sizeof(L".dll") );
-        if (!ret) return NULL;
-        wcscpy( ret, name );
-        wcscat( ret, L".dll" );
-        return ret;
+        if (*ptr == '.' && (!ext || ext < ptr)) ext = ptr;
     }
-    return NULL;
+    for (ptr = ext ? ext : buffer; ptr < end; ptr++)
+    {
+        if (*ptr == '/' || *ptr == '\\') ext = NULL;
+    }
+
+    /* Always return a bounded copy: UNICODE_STRING.Buffer is not guaranteed
+     * to be NUL-terminated at Length, and callers use this as a C string. */
+    if (!(ret = RtlAllocateHeap( GetProcessHeap(), 0, name->Length + sizeof(L".dll") ))) return NULL;
+    memcpy( ret, buffer, name->Length );
+    ret[len] = 0;
+    if (!ext) wcscat( ret, L".dll" );
+    return ret;
 }
 
 
@@ -3958,14 +3973,25 @@ NTSTATUS WINAPI DECLSPEC_HOTPATCH LdrLoadDll(LPCWSTR search_path, DWORD *load_fl
     WINE_MODREF *wm;
     NTSTATUS nts;
     ULONG flags = 0;
-    WCHAR *dllname = append_dll_ext( libname->Buffer );
+    WCHAR *dllname = append_dll_ext( libname );
+    WCHAR *basename = RtlAllocateHeap( GetProcessHeap(), 0, libname->Length + sizeof(WCHAR) );
     WCHAR *path_name = NULL, *dummy;
+
+    if (basename)
+    {
+        memcpy( basename, libname->Buffer, libname->Length );
+        basename[libname->Length / sizeof(WCHAR)] = 0;
+    }
 
     if (load_flags) flags = *load_flags;
     if (!search_path || ((ULONG_PTR)search_path & 1))
     {
-        if ((nts = LdrGetDllPath( libname->Buffer, (ULONG_PTR)search_path & load_library_search_flags, &path_name, &dummy )))
+        if ((nts = LdrGetDllPath( basename ? basename : libname->Buffer, (ULONG_PTR)search_path & load_library_search_flags, &path_name, &dummy )))
+        {
+            RtlFreeHeap( GetProcessHeap(), 0, basename );
+            RtlFreeHeap( GetProcessHeap(), 0, dllname );
             return nts;
+        }
     }
     else path_name = (WCHAR *)search_path;
 
@@ -3985,6 +4011,7 @@ NTSTATUS WINAPI DECLSPEC_HOTPATCH LdrLoadDll(LPCWSTR search_path, DWORD *load_fl
     if (wm) *hModule = wm->ldr.DllBase;
 
     RtlLeaveCriticalSection( &loader_section );
+    RtlFreeHeap( GetProcessHeap(), 0, basename );
     RtlFreeHeap( GetProcessHeap(), 0, dllname );
     if (path_name != search_path) RtlReleasePath( path_name );
     return nts;
@@ -4048,7 +4075,7 @@ NTSTATUS WINAPI LdrGetDllHandleEx( ULONG flags, LPCWSTR load_path, ULONG *dll_ch
     if (flags & ~supported_flags) FIXME( "Unsupported flags %#lx.\n", flags );
     if (dll_characteristics) FIXME( "dll_characteristics unsupported.\n" );
 
-    dllname = append_dll_ext( name->Buffer );
+    dllname = append_dll_ext( name );
 
     RtlEnterCriticalSection( &loader_section );
 

@@ -153,10 +153,10 @@ HRESULT ddraw_surface_update_frontbuffer(struct ddraw_surface *surface,
      * buttons often fail to highlight correctly when you mouse over them. */
     /* On some GL drivers (notably Zink/Turnip on Android) the swapchain
      * present path completes without errors but never reaches the X window,
-     * leaving the screen black while audio keeps playing. Allow forcing the
-     * GDI BitBlt frontbuffer path, which is known to work on those setups.
-     * Opt-in so normal drivers keep the faster swapchain path. */
-    if (getenv("WINED3D_DDRAW_FORCE_GDI"))
+     * leaving the screen black while audio keeps playing. Force the GDI
+     * BitBlt frontbuffer path, which is known to work on those setups.
+     * Set WINED3D_DDRAW_FORCE_GDI_DISABLE to restore the swapchain path. */
+    if (!getenv("WINED3D_DDRAW_FORCE_GDI_DISABLE"))
         goto gdi_path;
     if (ddraw->swapchain_window && (!(ddraw->cooperative_level & DDSCL_EXCLUSIVE)
             || ddraw->swapchain_window == GetForegroundWindow() || ddraw_gdi_is_front(ddraw)))

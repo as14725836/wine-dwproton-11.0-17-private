@@ -1372,6 +1372,13 @@ static bool stream_create_post_processing_elements(GstPad *pad, struct wg_parser
             return false;
         stream->flip = element;
 
+        /* Downstream filters may request a different frame size during dynamic
+         * format changes. videoconvert cannot resize the decoded frames. */
+        if (!(element = create_element("videoscale", "base"))
+                || !append_element(parser->container, element, &first, &last))
+            return false;
+        gst_util_set_object_arg(G_OBJECT(element), "add-borders", "false");
+
         /* videoflip does not support 15 and 16-bit RGB so add a second videoconvert
          * to do the final conversion. */
         if (!(element = create_element("videoconvert", "base"))

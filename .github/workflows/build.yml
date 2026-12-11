@@ -244,20 +244,28 @@ jobs:
         if: ${{ (github.event.inputs.enable_gstreamer || 'true') == 'true' }}
         shell: bash
         env:
+          GH_TOKEN: ${{ secrets.GST_RELEASE_TOKEN || github.token }}
           GST_REPO: ${{ github.event.inputs.gst_decoders_repo || 'as14725836/termux-glibc-GStreamer' }}
           GST_TAG: ${{ github.event.inputs.gst_decoders_version || '1.29.2' }}
         run: |
-          set -eux
+          set -eu
           DEST="/opt/gst-sysroot"
           ASSET="termux-glibc-gst-decoders-${GST_TAG}.tar.gz"
           rm -rf "${DEST}"
           mkdir -p "${DEST}"
           echo "GStreamer decoders: ${GST_REPO} @ ${GST_TAG}"
-          ASSET_URL="https://github.com/${GST_REPO}/releases/download/${GST_TAG}/${ASSET}"
+          ASSET_URL=$(gh api "repos/${GST_REPO}/releases/tags/${GST_TAG}" \
+            | jq -er --arg name "${ASSET}" '.assets[] | select(.name == $name) | .url')
+          case "${ASSET_URL}" in
+            "https://api.github.com/repos/${GST_REPO}/releases/assets/"*) ;;
+            *) echo "FATAL: 无效的 GStreamer asset API 地址"; exit 1 ;;
+          esac
           for i in 1 2 3 4 5; do
             echo "下载 GStreamer sysroot（第 ${i} 次尝试）"
             if curl -fSL --retry 3 --retry-delay 5 --retry-all-errors \
                 --connect-timeout 30 --max-time 1800 \
+                -H "Authorization: Bearer ${GH_TOKEN}" \
+                -H "Accept: application/octet-stream" \
                 -o /tmp/gst-decoders.tar.gz \
                 "${ASSET_URL}" && tar -tzf /tmp/gst-decoders.tar.gz >/dev/null 2>&1; then
               echo "下载成功"

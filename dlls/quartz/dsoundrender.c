@@ -70,15 +70,6 @@ struct dsound_render
     LONG pan;
 };
 
-/* Apply the distribution's default DirectShow audio compensation. Preserve
- * explicit mute and keep IBasicAudio reporting the requested volume. */
-static LONG get_effective_volume(LONG volume)
-{
-    if (volume == DSBVOLUME_MIN)
-        return volume;
-    return min(volume + 5000, DSBVOLUME_MAX);
-}
-
 static struct dsound_render *impl_from_strmbase_pin(struct strmbase_pin *iface)
 {
     return CONTAINING_RECORD(iface, struct dsound_render, sink.pin);
@@ -504,7 +495,7 @@ static HRESULT dsound_render_sink_connect(struct strmbase_sink *iface, IPin *pee
 
     if (SUCCEEDED(hr))
     {
-        hr = IDirectSoundBuffer_SetVolume(filter->dsbuffer, get_effective_volume(filter->volume));
+        hr = IDirectSoundBuffer_SetVolume(filter->dsbuffer, filter->volume);
         if (FAILED(hr))
             ERR("Failed to set volume to %ld, hr %#lx.\n", filter->volume, hr);
 
@@ -852,7 +843,7 @@ static HRESULT WINAPI basic_audio_put_Volume(IBasicAudio *iface, LONG volume)
     if (volume > DSBVOLUME_MAX || volume < DSBVOLUME_MIN)
         return E_INVALIDARG;
 
-    if (filter->dsbuffer && FAILED(IDirectSoundBuffer_SetVolume(filter->dsbuffer, get_effective_volume(volume))))
+    if (filter->dsbuffer && FAILED(IDirectSoundBuffer_SetVolume(filter->dsbuffer, volume)))
         return E_FAIL;
 
     filter->volume = volume;

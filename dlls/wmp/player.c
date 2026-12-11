@@ -19,6 +19,7 @@
 #include "wmp_private.h"
 
 #include "wine/debug.h"
+#include <math.h>
 #include <nserror.h>
 #include "wmpids.h"
 #include "shlwapi.h"
@@ -1318,7 +1319,9 @@ static HRESULT WINAPI WMPSettings_put_volume(IWMPSettings *iface, LONG v)
         return S_OK;
 
     /* IBasicAudio -   [-10000, 0], wmp - [0, 100] */
-    v = 10000 * v / 100 - 10000;
+    /* DirectShow uses hundredths of a decibel, not a linear percentage.
+     * Convert the WMP amplitude level before forwarding it to the graph. */
+    v = v <= 0 ? -10000 : v >= 100 ? 0 : (LONG)(2000.0 * log10(v / 100.0));
     if (!This->basic_audio)
         return S_FALSE;
 

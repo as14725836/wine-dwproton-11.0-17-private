@@ -3893,10 +3893,12 @@ static HRESULT transform_node_pull_samples(const struct media_session *session, 
             release_output_samples(node, buffers);
 
             memset(buffers, 0, node->u.transform.output_count * sizeof(*buffers));
-            if (FAILED(hr = allocate_output_samples(session, node, buffers)))
-                goto done;
+            for (i = 0; i < node->u.transform.output_count; ++i)
+                buffers[i].dwStatus = MFT_OUTPUT_DATA_BUFFER_NO_SAMPLE;
 
-            hr = IMFTransform_ProcessOutput(node->object.transform, 0, node->u.transform.output_count, buffers, &status);
+            /* Deliver the queued format changes before allocating another output sample.
+             * The downstream sink may need to recreate its video sample allocator. */
+            break;
         }
     }
     while (hr == S_OK && transform_node_markin_need_more_input(session, node, buffers));

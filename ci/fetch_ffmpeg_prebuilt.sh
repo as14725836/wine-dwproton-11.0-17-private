@@ -41,9 +41,6 @@ PKGS=(
 log "release: $RELEASE  arch: $ARCH  prefix: $PREFIX"
 mkdir -p "$CACHE" || die "无法创建缓存目录 $CACHE"
 
-# 可选：私有/限流时带 token。用数组避免引号被分词撕裂。
-CURL_AUTH=()
-if [ -n "${GHT:-}" ]; then CURL_AUTH=(-H "Authorization: token $GHT"); fi
 
 for p in "${PKGS[@]}"; do
   f="$CACHE/$p.pkg.tar.xz"
@@ -53,7 +50,6 @@ for p in "${PKGS[@]}"; do
   fi
   log "  下载 $p"
   if ! curl -fL --retry 3 --retry-delay 2 -m 600 \
-        "${CURL_AUTH[@]}" \
         -o "$f" "$BASE/$p.pkg.tar.xz"; then
     die "下载失败: $BASE/$p.pkg.tar.xz"
   fi

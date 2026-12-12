@@ -77,9 +77,9 @@ on:
 
 env:
   PREFIX: /tmp/wine-install
-  # 压缩后同样 2G 能装下更多对象，提高命中率；Wine 的 wow64 双架构对象量很大。
+  # 缓存宿主和双架构 PE 对象；降低压缩级别以减少 CPU 开销。
   CCACHE_COMPRESS: "1"
-  CCACHE_COMPRESSLEVEL: "6"
+  CCACHE_COMPRESSLEVEL: "1"
 
 permissions:
   contents: write
@@ -357,10 +357,22 @@ jobs:
           mkdir -p build-wow64
           cd build-wow64
 
-          export CC="ccache gcc"
-          export CXX="ccache g++"
-          export CROSSCC="ccache x86_64-w64-mingw32-gcc"
-          export CROSSCXX="ccache x86_64-w64-mingw32-g++"
+          # Wine selects PE compilers per architecture; CROSSCC does not wrap them.
+          # Masquerade mode also covers compiler calls made by winegcc.
+          CCACHE_BIN_DIR="${RUNNER_TEMP}/wine-ccache-bin"
+          mkdir -p "$CCACHE_BIN_DIR"
+          for compiler in gcc g++ i686-w64-mingw32-gcc i686-w64-mingw32-g++ x86_64-w64-mingw32-gcc x86_64-w64-mingw32-g++; do
+            command -v "$compiler"
+            ln -sf /usr/bin/ccache "$CCACHE_BIN_DIR/$compiler"
+          done
+          export PATH="$CCACHE_BIN_DIR:$PATH"
+          export CC=gcc
+          export CXX=g++
+          export CCACHE_BASEDIR="$GITHUB_WORKSPACE"
+          ccache --zero-stats
+          for compiler in gcc i686-w64-mingw32-gcc x86_64-w64-mingw32-gcc; do
+            test "$(command -v "$compiler")" = "$CCACHE_BIN_DIR/$compiler"
+          done
 
           # GStreamer：Cflags 走 sysroot 头文件，Libs 走本机 x86_64 同 SONAME 桩
           if [ "${ENABLE_GSTREAMER}" = "true" ] && [ -n "${GST_SYSROOT}" ]; then
@@ -449,13 +461,17 @@ jobs:
             done
           done
 
+      - name: Report compiler cache statistics
+        if: always()
+        run: ccache --show-stats --verbose
+
       - name: Upload regression test executables
         id: regression_artifact
         continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
           name: Wine-regression-tests-${{ github.sha }}
-          retention-days: 30
+          retention-days: 7
           if-no-files-found: error
           path: |
             build-wow64/dlls/d3d8/tests/*-windows/d3d8_test.exe
@@ -530,7 +546,7 @@ jobs:
           path: |
             ${{ github.workspace }}/*.tar.xz
             ${{ github.workspace }}/checksums.txt
-          retention-days: 30
+          retention-days: 7
 
       - name: Delete the previous release of this branch
         if: >

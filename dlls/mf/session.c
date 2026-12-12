@@ -3573,11 +3573,37 @@ static void session_set_sink_stream_state(struct media_session *session, IMFStre
     }
 }
 
+static BOOL sample_has_buffer_capacity(IMFSample *sample, DWORD required_size)
+{
+    DWORD count, i, length;
+    IMFMediaBuffer *buffer;
+
+    if (FAILED(IMFSample_GetBufferCount(sample, &count)))
+        return FALSE;
+
+    for (i = 0; i < count; ++i)
+    {
+        HRESULT hr;
+
+        if (FAILED(IMFSample_GetBufferByIndex(sample, i, &buffer)))
+            return FALSE;
+        hr = IMFMediaBuffer_GetMaxLength(buffer, &length);
+        IMFMediaBuffer_Release(buffer);
+        if (FAILED(hr))
+            return FALSE;
+        if (length >= required_size)
+            return TRUE;
+        required_size -= length;
+    }
+
+    return !required_size;
+}
+
 static HRESULT transform_get_external_output_sample(const struct media_session *session, struct topo_node *transform,
         DWORD output, const MFT_OUTPUT_STREAM_INFO *stream_info, IMFSample **sample)
 {
     struct transform_stream *stream = &transform->u.transform.outputs[output];
-    DWORD buffer_size, sample_size, input;
+    DWORD buffer_size, input;
     IMFMediaBuffer *buffer = NULL;
     struct topo_node *topo_node;
     HRESULT hr;
@@ -3586,7 +3612,8 @@ static HRESULT transform_get_external_output_sample(const struct media_session *
     if ((*sample = stream->allocated_sample))
     {
         stream->allocated_sample = NULL;
-        if (SUCCEEDED(IMFSample_GetTotalLength(*sample, &sample_size)) && sample_size >= buffer_size)
+        /* A sample saved after NEED_MORE_INPUT can have no current data yet. */
+        if (sample_has_buffer_capacity(*sample, buffer_size))
             return S_OK;
         IMFSample_Release(*sample);
         *sample = NULL;

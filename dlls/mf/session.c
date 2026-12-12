@@ -1968,7 +1968,8 @@ static HRESULT session_request_sample_from_node(struct media_session *session, s
 static HRESULT WINAPI node_sample_allocator_cb_NotifyRelease(IMFVideoSampleAllocatorNotify *iface)
 {
     struct topo_node *topo_node = impl_node_from_IMFVideoSampleAllocatorNotify(iface);
-    MFPutWorkItem(MFASYNC_CALLBACK_QUEUE_STANDARD, &topo_node->session->sa_ready_callback, (IUnknown *)iface);
+    MFPutWorkItem(MFASYNC_CALLBACK_QUEUE_STANDARD, &topo_node->session->sa_ready_callback,
+            (IUnknown *)topo_node->node);
     return S_OK;
 }
 
@@ -3033,14 +3034,16 @@ static HRESULT WINAPI session_sa_ready_callback_GetParameters(IMFAsyncCallback *
 
 static HRESULT WINAPI session_sa_ready_callback_Invoke(IMFAsyncCallback *iface, IMFAsyncResult *result)
 {
-    IMFVideoSampleAllocatorNotify *notify = (IMFVideoSampleAllocatorNotify *)IMFAsyncResult_GetStateNoAddRef(result);
-    struct topo_node *topo_node = impl_node_from_IMFVideoSampleAllocatorNotify(notify), *up_node;
+    IMFTopologyNode *node = (IMFTopologyNode *)IMFAsyncResult_GetStateNoAddRef(result);
     struct media_session *session = impl_from_sa_ready_callback_IMFAsyncCallback(iface);
+    struct topo_node *topo_node, *up_node;
     DWORD output;
 
     EnterCriticalSection(&session->cs);
 
-    if (topo_node->u.sink.requests)
+    /* The presentation may have been cleared while this notification was queued. */
+    if ((topo_node = session_get_topo_node(session, node)) && topo_node->node == node
+            && topo_node->type == MF_TOPOLOGY_OUTPUT_NODE && topo_node->u.sink.requests)
     {
         if (!(up_node = session_get_topo_node_input(session, topo_node, 0, &output)))
             WARN("Failed to node %p/%u input\n", topo_node, 0);

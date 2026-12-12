@@ -2147,17 +2147,20 @@ static void audio_renderer_render(struct audio_renderer *renderer, IMFAsyncResul
         release_pending_object(obj);
     }
 
-    if (list_empty(&renderer->queue))
+    /* Refill the software queue while the audio client still has data to play.
+     * Waiting for an empty queue leaves only the device padding to cover the
+     * asynchronous sample request and decoding latency. */
+    if (renderer->clock_state == MFCLOCK_STATE_RUNNING &&
+            renderer->queued_frames < renderer->max_frames &&
+            !(renderer->flags & SAR_SAMPLE_REQUESTED))
     {
-        if (!(renderer->flags & SAR_SAMPLE_REQUESTED))
-        {
-            IMFMediaEventQueue_QueueEventParamVar(renderer->stream_event_queue, MEStreamSinkRequestSample, &GUID_NULL, S_OK, NULL);
+        if (SUCCEEDED(IMFMediaEventQueue_QueueEventParamVar(renderer->stream_event_queue,
+                MEStreamSinkRequestSample, &GUID_NULL, S_OK, NULL)))
             renderer->flags |= SAR_SAMPLE_REQUESTED;
-        }
-
-        if (renderer->flags & SAR_ADDING_SILENCE)
-            audio_renderer_render_silence(renderer);
     }
+
+    if (list_empty(&renderer->queue) && (renderer->flags & SAR_ADDING_SILENCE))
+        audio_renderer_render_silence(renderer);
 
     if (FAILED(hr = MFPutWaitingWorkItem(renderer->buffer_ready_event, 0, result, &renderer->buffer_ready_key)))
         WARN("Failed to submit wait item, hr %#lx.\n", hr);

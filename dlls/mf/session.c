@@ -709,7 +709,7 @@ static void session_set_caps(struct media_session *session, DWORD caps)
     IMFMediaEvent_Release(event);
 }
 
-static HRESULT transform_stream_push_sample(struct transform_stream *stream, IMFSample *sample)
+static HRESULT transform_stream_queue_sample(struct transform_stream *stream, IMFSample *sample, BOOL prepend)
 {
     PROPVARIANT value = {.vt = VT_UNKNOWN, .punkVal = (IUnknown *)sample};
     struct event_entry *entry;
@@ -723,8 +723,16 @@ static HRESULT transform_stream_push_sample(struct transform_stream *stream, IMF
         return hr;
     }
 
-    list_add_tail(&stream->samples, &entry->entry);
+    if (prepend)
+        list_add_head(&stream->samples, &entry->entry);
+    else
+        list_add_tail(&stream->samples, &entry->entry);
     return S_OK;
+}
+
+static HRESULT transform_stream_push_sample(struct transform_stream *stream, IMFSample *sample)
+{
+    return transform_stream_queue_sample(stream, sample, FALSE);
 }
 
 static HRESULT transform_stream_push_format_change(struct transform_stream *stream, IMFMediaType *media_type)
@@ -3960,18 +3968,22 @@ static BOOL transform_node_has_requests(struct topo_node *topo_node)
 }
 
 static HRESULT transform_node_push_sample(const struct media_session *session, struct topo_node *topo_node,
-        UINT input, IMFSample *sample)
+        UINT input, IMFSample *sample, BOOL queued)
 {
     struct transform_stream *stream = &topo_node->u.transform.inputs[input];
     UINT id = transform_node_get_stream_id(topo_node, FALSE, input);
     IMFTransform *transform = topo_node->object.transform;
     HRESULT hr;
 
+    /* New input, including end of stream, must not bypass queued events. */
+    if (!queued && !list_empty(&stream->samples))
+        return transform_stream_push_sample(stream, sample);
+
     if (sample)
     {
         hr = IMFTransform_ProcessInput(transform, id, sample, 0);
         if (hr == MF_E_NOTACCEPTING)
-            hr = transform_stream_push_sample(stream, sample);
+            hr = transform_stream_queue_sample(stream, sample, queued);
     }
     else
     {
@@ -3985,7 +3997,7 @@ static HRESULT transform_node_push_sample(const struct media_session *session, s
 }
 
 static void session_deliver_sample_to_node(struct media_session *session, struct topo_node *topo_node, unsigned int input,
-        IMFSample *sample);
+        IMFSample *sample, BOOL queued);
 static void transform_node_deliver_samples(struct media_session *session, struct topo_node *topo_node);
 
 static HRESULT transform_node_handle_format_change(struct media_session *session, struct topo_node *topo_node,
@@ -4078,7 +4090,8 @@ static HRESULT transform_stream_handle_event(struct media_session *session, stru
     {
         case MEMediaSample:
             if (SUCCEEDED(hr = IMFMediaEvent_GetValue(event, &value)))
-                session_deliver_sample_to_node(session, topo_node, input, (IMFSample *)value.punkVal);
+                session_deliver_sample_to_node(session, topo_node, input, (IMFSample *)value.punkVal,
+                        topo_node->type == MF_TOPOLOGY_TRANSFORM_NODE && stream == &topo_node->u.transform.inputs[input]);
             break;
 
         case MEStreamFormatChanged:
@@ -4139,7 +4152,7 @@ static void transform_node_deliver_samples(struct media_session *session, struct
 
         while (stream->requests && drained)
         {
-            session_deliver_sample_to_node(session, down_node, input, NULL);
+            session_deliver_sample_to_node(session, down_node, input, NULL, FALSE);
             stream->requests--;
         }
     }
@@ -4165,7 +4178,7 @@ static void transform_node_deliver_samples(struct media_session *session, struct
 }
 
 static void session_deliver_sample_to_node(struct media_session *session, struct topo_node *topo_node, unsigned int input,
-        IMFSample *sample)
+        IMFSample *sample, BOOL queued)
 {
     HRESULT hr;
 
@@ -4197,7 +4210,7 @@ static void session_deliver_sample_to_node(struct media_session *session, struct
             }
             break;
         case MF_TOPOLOGY_TRANSFORM_NODE:
-            if (FAILED(hr = transform_node_push_sample(session, topo_node, input, sample)))
+            if (FAILED(hr = transform_node_push_sample(session, topo_node, input, sample, queued)))
                 WARN("Failed to push or queue sample to transform, hr %#lx\n", hr);
             if (!topo_node->u.transform.async)
             {
@@ -4339,7 +4352,7 @@ static void session_deliver_sample(struct media_session *session, IMFMediaStream
         return;
     }
 
-    session_deliver_sample_to_node(session, node, input, value ? (IMFSample *)value->punkVal : NULL);
+    session_deliver_sample_to_node(session, node, input, value ? (IMFSample *)value->punkVal : NULL, FALSE);
 }
 
 static void session_sink_invalidated(struct media_session *session, IMFMediaEvent *event, IMFStreamSink *sink)

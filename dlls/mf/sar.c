@@ -2047,7 +2047,11 @@ static ULONG WINAPI audio_renderer_render_callback_Release(IMFAsyncCallback *ifa
 
 static HRESULT WINAPI audio_renderer_render_callback_GetParameters(IMFAsyncCallback *iface, DWORD *flags, DWORD *queue)
 {
-    return E_NOTIMPL;
+    /* Device buffer events must not wait behind decoding and session work on
+     * the single-threaded standard queue. */
+    *flags = 0;
+    *queue = MFASYNC_CALLBACK_QUEUE_RT;
+    return S_OK;
 }
 
 /* Fills the rest of the audio client buffer with silence */

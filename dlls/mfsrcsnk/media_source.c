@@ -272,6 +272,7 @@ struct media_source
     CRITICAL_SECTION cs;
     IMFMediaEventQueue *queue;
     IMFByteStream *stream;
+    DWORD work_queue;
     WCHAR *url;
     float rate;
     BOOL thin;
@@ -398,7 +399,7 @@ static void queue_media_source_read(struct media_source *source)
 {
     HRESULT hr;
 
-    if (FAILED(hr = MFPutWorkItem(MFASYNC_CALLBACK_QUEUE_STANDARD, &source->async_read_iface, NULL)))
+    if (FAILED(hr = MFPutWorkItem(source->work_queue, &source->async_read_iface, NULL)))
         ERR("Failed to queue async read for source %p, hr %#lx\n", source, hr);
     source->pending_reads++;
 }
@@ -989,9 +990,9 @@ static HRESULT WINAPI media_stream_RequestSample(IMFMediaStream *iface, IUnknown
     else if (stream->eos)
         hr = MF_E_END_OF_STREAM;
     else if (source->thin)
-        hr = MFPutWorkItem(MFASYNC_CALLBACK_QUEUE_STANDARD, &stream->async_request_thin_iface, token);
+        hr = MFPutWorkItem(source->work_queue, &stream->async_request_thin_iface, token);
     else
-        hr = MFPutWorkItem(MFASYNC_CALLBACK_QUEUE_STANDARD, &stream->async_request_iface, token);
+        hr = MFPutWorkItem(source->work_queue, &stream->async_request_iface, token);
 
     LeaveCriticalSection(&source->cs);
 
@@ -1223,7 +1224,7 @@ static HRESULT WINAPI media_source_IMFRateControl_SetRate(IMFRateControl *iface,
     if (FAILED(hr = async_set_rate_params_create(rate, thin, &params)))
         return hr;
 
-    hr = MFPutWorkItem(MFASYNC_CALLBACK_QUEUE_STANDARD, &source->async_set_rate_iface, params);
+    hr = MFPutWorkItem(source->work_queue, &source->async_set_rate_iface, params);
     IUnknown_Release(params);
 
     return hr;
@@ -1440,7 +1441,7 @@ static HRESULT WINAPI media_source_Start(IMFMediaSource *iface, IMFPresentationD
         hr = MF_E_UNSUPPORTED_TIME_FORMAT;
     else if (SUCCEEDED(hr = async_start_params_create(descriptor, format, position, &op)))
     {
-        hr = MFPutWorkItem(MFASYNC_CALLBACK_QUEUE_STANDARD, &source->async_start_iface, op);
+        hr = MFPutWorkItem(source->work_queue, &source->async_start_iface, op);
         IUnknown_Release(op);
     }
 
@@ -1461,7 +1462,7 @@ static HRESULT WINAPI media_source_Stop(IMFMediaSource *iface)
     if (source->state == SOURCE_SHUTDOWN)
         hr = MF_E_SHUTDOWN;
     else
-        hr = MFPutWorkItem(MFASYNC_CALLBACK_QUEUE_STANDARD, &source->async_stop_iface, NULL);
+        hr = MFPutWorkItem(source->work_queue, &source->async_stop_iface, NULL);
 
     LeaveCriticalSection(&source->cs);
 
@@ -1482,7 +1483,7 @@ static HRESULT WINAPI media_source_Pause(IMFMediaSource *iface)
     else if (source->state != SOURCE_RUNNING)
         hr = MF_E_INVALID_STATE_TRANSITION;
     else
-        hr = MFPutWorkItem(MFASYNC_CALLBACK_QUEUE_STANDARD, &source->async_pause_iface, NULL);
+        hr = MFPutWorkItem(source->work_queue, &source->async_pause_iface, NULL);
 
     LeaveCriticalSection(&source->cs);
 
@@ -1518,6 +1519,8 @@ static HRESULT WINAPI media_source_Shutdown(IMFMediaSource *iface)
     }
 
     LeaveCriticalSection(&source->cs);
+
+    MFUnlockWorkQueue(source->work_queue);
 
     return S_OK;
 }
@@ -1976,6 +1979,15 @@ static HRESULT media_source_create(const WCHAR *url, IMFByteStream *stream, IMFM
 
     if (FAILED(hr = MFCreateEventQueue(&source->queue)))
     {
+        free(source);
+        return hr;
+    }
+
+    /* Keep source commands and reads ordered without waiting for decoding on
+     * the global standard queue. */
+    if (FAILED(hr = MFAllocateWorkQueue(&source->work_queue)))
+    {
+        IMFMediaEventQueue_Release(source->queue);
         free(source);
         return hr;
     }

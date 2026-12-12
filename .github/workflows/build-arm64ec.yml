@@ -125,6 +125,8 @@ jobs:
           done
 
       - name: Upload PE binaries and build diagnostics
+        id: arm64ec_artifact
+        continue-on-error: true
         if: always()
         uses: actions/upload-artifact@v4
         with:
@@ -137,3 +139,9 @@ jobs:
             build-arm64ec/dlls/kernelbase/aarch64-windows/kernelbase.dll
             build-arm64ec/dlls/ntdll/tests/*-windows/ntdll_test.exe
             build-arm64ec/dlls/kernel32/tests/*-windows/kernel32_test.exe
+
+      - name: Report unavailable artifact uploads
+        if: always() && steps.arm64ec_artifact.outcome == 'failure'
+        run: |
+          echo "::warning::Artifact upload failed. Check Actions storage quota and the upload step logs."
+          echo "Artifact upload failed; uploaded artifacts may be unavailable. Build and validation results are reported separately." >> "$GITHUB_STEP_SUMMARY"

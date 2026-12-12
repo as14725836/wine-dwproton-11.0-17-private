@@ -450,6 +450,8 @@ jobs:
           done
 
       - name: Upload regression test executables
+        id: regression_artifact
+        continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
           name: Wine-regression-tests-${{ github.sha }}
@@ -520,6 +522,8 @@ jobs:
           cat checksums.txt
 
       - name: Upload Wine WoW64 artifacts
+        id: wine_artifact
+        continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
           name: Wine-${{ steps.wine_meta.outputs.safe_wine_branch || 'master' }}-${{ steps.wine_meta.outputs.safe_wine_version || 'latest' }}-WoW64
@@ -595,3 +599,9 @@ jobs:
             ${{ github.workspace }}/checksums.txt
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Report unavailable artifact uploads
+        if: always() && (steps.regression_artifact.outcome == 'failure' || steps.wine_artifact.outcome == 'failure')
+        run: |
+          echo "::warning::Artifact upload failed. Check Actions storage quota and the upload step logs."
+          echo "Artifact upload failed; uploaded artifacts may be unavailable. Build and validation results are reported separately." >> "$GITHUB_STEP_SUMMARY"

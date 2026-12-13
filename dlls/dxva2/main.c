@@ -397,6 +397,23 @@ static HRESULT evr_convert_get_surface(IDirect3DDevice9 *device, UINT width, UIN
     return S_OK;
 }
 
+static HRESULT video_processor_stretch_rect(IDirect3DDevice9 *device, IDirect3DSurface9 *src,
+        const RECT *src_rect, IDirect3DSurface9 *dst, const RECT *dst_rect)
+{
+    LONG src_width = src_rect->right - src_rect->left;
+    LONG src_height = src_rect->bottom - src_rect->top;
+    LONG dst_width = dst_rect->right - dst_rect->left;
+    LONG dst_height = dst_rect->bottom - dst_rect->top;
+    HRESULT hr;
+
+    if (dst_width <= src_width && dst_height <= src_height
+            && (dst_width < src_width || dst_height < src_height)
+            && SUCCEEDED(hr = IDirect3DDevice9_StretchRect(device, src, src_rect, dst, dst_rect, D3DTEXF_LINEAR)))
+        return hr;
+
+    return IDirect3DDevice9_StretchRect(device, src, src_rect, dst, dst_rect, D3DTEXF_POINT);
+}
+
 static HRESULT video_processor_convert_copy(IDirect3DDevice9 *device, IDirect3DSurface9 *src,
         const RECT *src_rect, IDirect3DSurface9 *dst, const RECT *dst_rect)
 {
@@ -573,7 +590,7 @@ static HRESULT video_processor_convert_copy(IDirect3DDevice9 *device, IDirect3DS
     convert_rect.top = top;
     convert_rect.right = left + width;
     convert_rect.bottom = top + height;
-    hr = IDirect3DDevice9_StretchRect(device, tmp, &convert_rect, dst, dst_rect, D3DTEXF_POINT);
+    hr = video_processor_stretch_rect(device, tmp, &convert_rect, dst, dst_rect);
 
     evr_convert_ticks += GetTickCount() - start;
     evr_convert_frames++;
@@ -626,8 +643,8 @@ static HRESULT WINAPI video_processor_VideoProcessBlt(IDirectXVideoProcessor *if
                 &samples[i].SrcRect, rt, &dst_rect);
         if (FAILED(convert_hr))
         {
-            if (FAILED(hr = IDirect3DDevice9_StretchRect(device, samples[i].SrcSurface, &samples[i].SrcRect,
-                    rt, &dst_rect, D3DTEXF_POINT)))
+            if (FAILED(hr = video_processor_stretch_rect(device, samples[i].SrcSurface, &samples[i].SrcRect,
+                    rt, &dst_rect)))
             {
                 WARN("Failed to copy sample %u, hr %#lx (convert hr %#lx).\n", i, hr, convert_hr);
             }

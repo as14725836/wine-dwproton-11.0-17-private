@@ -195,7 +195,7 @@ struct media_engine
             ID3D11Buffer *ps_cb;
             ID3D11Texture2D *source;
             ID3D11ShaderResourceView *srv;
-            ID3D11SamplerState *sampler;
+            ID3D11SamplerState *sampler, *linear_sampler;
             ID3D11InputLayout *input_layout;
             ID3D11VertexShader *vs;
             ID3D11PixelShader *ps;
@@ -248,6 +248,8 @@ static void media_engine_release_video_frame_resources(struct media_engine *engi
         ID3D11ShaderResourceView_Release(engine->video_frame.d3d11.srv);
     if (engine->video_frame.d3d11.sampler)
         ID3D11SamplerState_Release(engine->video_frame.d3d11.sampler);
+    if (engine->video_frame.d3d11.linear_sampler)
+        ID3D11SamplerState_Release(engine->video_frame.d3d11.linear_sampler);
     if (engine->video_frame.d3d11.input_layout)
         ID3D11InputLayout_Release(engine->video_frame.d3d11.input_layout);
     if (engine->video_frame.d3d11.vs)
@@ -448,6 +450,11 @@ static HRESULT media_engine_create_d3d11_video_frame_resources(struct media_engi
         WARN("Failed to create a sampler state, hr %#lx.\n", hr);
         goto failed;
     }
+
+    /* Keep the point sampler available if the optional linear sampler cannot be created. */
+    sampler_desc.Filter = D3D11_FILTER_MIN_MAG_LINEAR_MIP_POINT;
+    if (FAILED(ID3D11Device_CreateSamplerState(device, &sampler_desc, &engine->video_frame.d3d11.linear_sampler)))
+        engine->video_frame.d3d11.linear_sampler = NULL;
 
     /* Input layout */
     if (FAILED(hr = ID3D11Device_CreateInputLayout(device, layout_desc, ARRAY_SIZE(layout_desc), vs_code, sizeof(vs_code),
@@ -2568,7 +2575,8 @@ static void set_rect(struct rect *rect, float left, float top, float right, floa
     rect->bottom = bottom;
 }
 
-static void media_engine_adjust_destination_for_ratio(const struct media_engine *engine,
+/* Return whether the aspect-corrected destination downscales the source crop. */
+static BOOL media_engine_adjust_destination_for_ratio(const struct media_engine *engine,
         struct rect *src_n, struct rect *dst)
 {
     float dst_width = dst->right - dst->left, dst_height = dst->bottom - dst->top;
@@ -2601,6 +2609,11 @@ static void media_engine_adjust_destination_for_ratio(const struct media_engine 
         dst->left = dst_center - scaled_width / 2.0f;
         dst->right = dst->left + scaled_width;
     }
+
+    dst_width = dst->right - dst->left;
+    dst_height = dst->bottom - dst->top;
+    return dst_width > 0.0f && dst_height > 0.0f && dst_width <= src_width && dst_height <= src_height
+            && (dst_width < src_width || dst_height < src_height);
 }
 
 static HRESULT get_d3d11_resource_from_sample(IMFSample *sample, ID3D11Texture2D **resource, UINT *subresource)
@@ -2771,6 +2784,7 @@ static HRESULT media_engine_transfer_to_d3d11_texture(struct media_engine *engin
     ID3D11Device *device, *dst_device;
     ID3D11DeviceContext *context;
     ID3D11RenderTargetView *rtv;
+    ID3D11SamplerState *sampler;
     unsigned int stride, offset;
     D3D11_TEXTURE2D_DESC desc;
     BOOL device_mismatch;
@@ -2850,7 +2864,9 @@ static HRESULT media_engine_transfer_to_d3d11_texture(struct media_engine *engin
     else
         set_rect(&src, 0.0f, 0.0f, 1.0f, 1.0f);
 
-    media_engine_adjust_destination_for_ratio(engine, &src, &dst);
+    sampler = engine->video_frame.d3d11.sampler;
+    if (media_engine_adjust_destination_for_ratio(engine, &src, &dst) && engine->video_frame.d3d11.linear_sampler)
+        sampler = engine->video_frame.d3d11.linear_sampler;
 
     if (memcmp(quad, engine->video_frame.d3d11.quad, sizeof(quad)))
     {
@@ -2900,7 +2916,7 @@ static HRESULT media_engine_transfer_to_d3d11_texture(struct media_engine *engin
     ID3D11DeviceContext_PSSetShader(context, engine->video_frame.d3d11.ps, NULL, 0);
     ID3D11DeviceContext_PSSetShaderResources(context, 0, 1, &engine->video_frame.d3d11.srv);
     ID3D11DeviceContext_PSSetConstantBuffers(context, 0, 1, &engine->video_frame.d3d11.ps_cb);
-    ID3D11DeviceContext_PSSetSamplers(context, 0, 1, &engine->video_frame.d3d11.sampler);
+    ID3D11DeviceContext_PSSetSamplers(context, 0, 1, &sampler);
     ID3D11DeviceContext_OMSetRenderTargets(context, 1, &rtv, NULL);
 
     ID3D11DeviceContext_Draw(context, 4, 0);

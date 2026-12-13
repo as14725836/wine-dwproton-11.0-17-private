@@ -2351,6 +2351,7 @@ static HRESULT WINAPI VMR9_ImagePresenter_PresentImage(IVMRImagePresenter9 *ifac
     IDirect3DDevice9 *device = presenter->d3d9_dev;
     const RECT src = filter->window.src;
     IDirect3DSurface9 *backbuffer;
+    D3DSURFACE_DESC src_desc, dst_desc;
     RECT dst = filter->window.dst;
     HRESULT hr;
 
@@ -2373,7 +2374,14 @@ static HRESULT WINAPI VMR9_ImagePresenter_PresentImage(IVMRImagePresenter9 *ifac
         return hr;
     }
 
-    if (FAILED(hr = IDirect3DDevice9_StretchRect(device, info->lpSurf, NULL, backbuffer, NULL, D3DTEXF_POINT)))
+    /* StretchRect copies the full surfaces. Present handles the window rectangles separately. */
+    if (FAILED(IDirect3DSurface9_GetDesc(info->lpSurf, &src_desc))
+            || FAILED(IDirect3DSurface9_GetDesc(backbuffer, &dst_desc))
+            || dst_desc.Width > src_desc.Width || dst_desc.Height > src_desc.Height
+            || (dst_desc.Width == src_desc.Width && dst_desc.Height == src_desc.Height)
+            || FAILED(hr = IDirect3DDevice9_StretchRect(device, info->lpSurf, NULL, backbuffer, NULL, D3DTEXF_LINEAR)))
+        hr = IDirect3DDevice9_StretchRect(device, info->lpSurf, NULL, backbuffer, NULL, D3DTEXF_POINT);
+    if (FAILED(hr))
         ERR("Failed to blit image, hr %#lx.\n", hr);
     IDirect3DSurface9_Release(backbuffer);
 

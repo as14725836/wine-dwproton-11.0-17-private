@@ -550,6 +550,7 @@ static BOOL CALLBACK dump_present_windows_cb(HWND hwnd, LPARAM lparam)
 static void video_presenter_sample_present(struct video_presenter *presenter, IMFSample *sample)
 {
     IDirect3DSurface9 *surface, *backbuffer;
+    D3DSURFACE_DESC src_desc, dst_desc;
     IDirect3DDevice9 *device;
     struct sample_queue *queue = &presenter->thread.queue;
     HRESULT hr;
@@ -577,7 +578,12 @@ static void video_presenter_sample_present(struct video_presenter *presenter, IM
         if (SUCCEEDED(hr = IDirect3DSwapChain9_GetBackBuffer(presenter->swapchain, 0, D3DBACKBUFFER_TYPE_MONO, &backbuffer)))
         {
             IDirect3DSwapChain9_GetDevice(presenter->swapchain, &device);
-            hr = IDirect3DDevice9_StretchRect(device, surface, NULL, backbuffer, NULL, D3DTEXF_POINT);
+            if (FAILED(IDirect3DSurface9_GetDesc(surface, &src_desc))
+                    || FAILED(IDirect3DSurface9_GetDesc(backbuffer, &dst_desc))
+                    || dst_desc.Width > src_desc.Width || dst_desc.Height > src_desc.Height
+                    || (dst_desc.Width == src_desc.Width && dst_desc.Height == src_desc.Height)
+                    || FAILED(hr = IDirect3DDevice9_StretchRect(device, surface, NULL, backbuffer, NULL, D3DTEXF_LINEAR)))
+                hr = IDirect3DDevice9_StretchRect(device, surface, NULL, backbuffer, NULL, D3DTEXF_POINT);
             if (FAILED(hr))
             {
                 static int diag_stretch;

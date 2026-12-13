@@ -4242,11 +4242,11 @@ static void session_deliver_sample_to_node(struct media_session *session, struct
         case MF_TOPOLOGY_TRANSFORM_NODE:
             if (FAILED(hr = transform_node_push_sample(session, topo_node, input, sample, queued)))
                 WARN("Failed to push or queue sample to transform, hr %#lx\n", hr);
+            /* The delivery loop pulls output when it has a downstream request.
+             * Pulling here as well retries empty transforms and locks video output
+             * surfaces while unrelated streams are waiting for the session. */
             if (!topo_node->u.transform.async)
-            {
-                transform_node_pull_samples(session, topo_node);
                 transform_node_deliver_samples(session, topo_node);
-            }
             break;
         case MF_TOPOLOGY_TEE_NODE:
             FIXME("Unhandled downstream node type %d.\n", topo_node->type);
@@ -4261,7 +4261,8 @@ static void session_deliver_pending_samples(struct media_session *session, struc
     switch (topo_node->type)
     {
         case MF_TOPOLOGY_TRANSFORM_NODE:
-            transform_node_pull_samples(session, topo_node);
+            if (topo_node->u.transform.async)
+                transform_node_pull_samples(session, topo_node);
             transform_node_deliver_samples(session, topo_node);
             break;
         default:

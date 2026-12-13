@@ -383,6 +383,12 @@ HRESULT wg_transform_read_mf(wg_transform_t transform, IMFSample *sample,
 
     TRACE_(mfplat)("transform %#I64x, sample %p, flags %p.\n", transform, sample, flags);
 
+    /* Empty video reads must not map a recycled GPU surface just to discover
+     * that the transform needs more input. Keep the real read responsible for
+     * decoding and allocation once any input, output, or drain work is pending. */
+    if (mf_sample_size && FAILED(hr = wg_transform_read_data(transform, NULL)))
+        return hr;
+
     if (FAILED(hr = wg_sample_create_mf(sample, &wg_sample)))
         return hr;
 

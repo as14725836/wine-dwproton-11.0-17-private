@@ -1513,6 +1513,17 @@ NTSTATUS wg_transform_read_data(void *args)
     bool discard_data;
     NTSTATUS status;
 
+    /* A NULL sample only checks whether a read can make progress. Do not step
+     * the pipeline here: it may allocate from the caller's output sample. */
+    if (!sample)
+    {
+        params->result = transform->output_sample || gst_atomic_queue_length(transform->output_queue)
+                || gst_atomic_queue_length(transform->input_queue) || transform->draining
+                || (transform->stepper && gst_atomic_queue_length(transform->stepper->fifo))
+                ? S_OK : MF_E_TRANSFORM_NEED_MORE_INPUT;
+        return STATUS_SUCCESS;
+    }
+
     if (sample->stride != transform->attrs.output_plane_stride)
     {
         GST_INFO("Reconfiguring to stride %u", sample->stride);

@@ -173,6 +173,7 @@ HRESULT wg_transform_read_dmo(wg_transform_t transform, DMO_OUTPUT_DATA_BUFFER *
  * to be queued and zero-copy support, use the helpers below instead.
  */
 HRESULT wg_transform_push_data(wg_transform_t transform, struct wg_sample *sample);
+/* A NULL sample probes for pending work without decoding or allocating output. */
 HRESULT wg_transform_read_data(wg_transform_t transform, struct wg_sample *sample);
 
 HRESULT gstreamer_byte_stream_handler_create(REFIID riid, void **obj);

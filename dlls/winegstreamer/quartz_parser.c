@@ -618,11 +618,8 @@ static bool amt_from_wg_format_video(AM_MEDIA_TYPE *mt, const struct wg_format *
 
     mt->majortype = MEDIATYPE_Video;
     mt->subtype = *wg_video_format_get_mediasubtype(format->u.video.format);
-    if (wm)
-        mt->bFixedSizeSamples = TRUE;
-    else
-        mt->bTemporalCompression = TRUE;
-    mt->lSampleSize = 1;
+    mt->bFixedSizeSamples = TRUE;
+    mt->bTemporalCompression = FALSE;
     mt->formattype = FORMAT_VideoInfo;
     mt->cbFormat = sizeof(VIDEOINFOHEADER);
     mt->pbFormat = (BYTE *)video_format;
@@ -645,6 +642,7 @@ static bool amt_from_wg_format_video(AM_MEDIA_TYPE *mt, const struct wg_format *
     video_format->bmiHeader.biBitCount = wg_video_format_get_depth(format->u.video.format);
     video_format->bmiHeader.biCompression = wg_video_format_get_compression(format->u.video.format);
     video_format->bmiHeader.biSizeImage = wg_format_get_max_size(format);
+    mt->lSampleSize = video_format->bmiHeader.biSizeImage;
 
     if (format->u.video.format == WG_VIDEO_FORMAT_RGB16)
     {

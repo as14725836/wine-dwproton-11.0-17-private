@@ -345,8 +345,8 @@ static HRESULT asf_stream_get_reader_type(struct strmbase_pin *iface, unsigned i
     return hr;
 }
 
-/* Prefer top-down RGB32 for renderers that copy scanlines directly. Offer
- * the original bottom-up DIB immediately afterwards as a fallback. */
+/* Some texture renderers accept both RGB32 orientations but assume bottom-up
+ * pixels. Offer the reader's original DIB first and keep top-down as a fallback. */
 static BOOL asf_can_offer_top_down(const AM_MEDIA_TYPE *mt)
 {
     const VIDEOINFOHEADER *info = (const VIDEOINFOHEADER *)mt->pbFormat;
@@ -378,7 +378,7 @@ static void asf_stream_find_rgb32(struct asf_stream *stream)
         FreeMediaType(&mt);
         if (found)
         {
-            stream->top_down_index = i;
+            stream->top_down_index = i + 1;
             break;
         }
     }
@@ -390,7 +390,8 @@ static HRESULT asf_stream_get_media_type(struct strmbase_pin *iface, unsigned in
     DWORD extra = stream->top_down_index;
     HRESULT hr;
 
-    hr = asf_stream_get_reader_type(iface, index > extra ? index - 1 : index, mt);
+    hr = asf_stream_get_reader_type(iface,
+            extra != MAXDWORD && index >= extra ? index - 1 : index, mt);
     if (hr == S_OK && extra != MAXDWORD && index == extra && asf_can_offer_top_down(mt))
     {
         VIDEOINFOHEADER *info = (VIDEOINFOHEADER *)mt->pbFormat;

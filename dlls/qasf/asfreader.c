@@ -181,6 +181,7 @@ struct asf_reader
     IWMReaderCallback *callback;
     IWMReader *reader;
 
+    LONGLONG start_position;
     UINT stream_count;
     struct asf_stream streams[16];
 };
@@ -464,6 +465,17 @@ static HRESULT WINAPI media_seeking_ChangeCurrent(IMediaSeeking *iface)
 
     TRACE("iface %p.\n", iface);
 
+    /* A stopped filter has no committed allocators. Defer the seek until
+     * init_stream has committed the pins and selected the reader outputs. */
+    EnterCriticalSection(&filter->filter.filter_cs);
+    if (filter->filter.state == State_Stopped)
+    {
+        filter->start_position = seek->llCurrent;
+        LeaveCriticalSection(&filter->filter.filter_cs);
+        return S_OK;
+    }
+    LeaveCriticalSection(&filter->filter.filter_cs);
+
     /* Send begin flush commands downstream. Flush every stream, not just the one
      * whose seeking interface was used, and skip pins that are not connected. */
     for (i = 0; i < filter->stream_count; ++i)
@@ -708,7 +720,7 @@ static HRESULT asf_reader_init_stream(struct strmbase_filter *iface)
             }
         }
 
-        if (FAILED(hr = IPin_NewSegment(stream->source.pin.peer, stream->seek.llCurrent, stream->seek.llStop, stream->seek.dRate)))
+        if (FAILED(hr = IPin_NewSegment(stream->source.pin.peer, filter->start_position, stream->seek.llStop, stream->seek.dRate)))
         {
             WARN("Failed to start stream %u new segment, hr %#lx\n", i, hr);
             break;
@@ -734,7 +746,7 @@ static HRESULT asf_reader_init_stream(struct strmbase_filter *iface)
     if (FAILED(hr))
         return hr;
 
-    if (FAILED(hr = asf_reader_start_stream(filter, 0, 0, 1.0)))
+    if (FAILED(hr = asf_reader_start_stream(filter, filter->start_position, 0, 1.0)))
         WARN("Failed to start WMReader %p, hr %#lx\n", filter->reader, hr);
 
     return hr;
@@ -748,6 +760,7 @@ static HRESULT asf_reader_cleanup_stream(struct strmbase_filter *iface)
 
     TRACE("iface %p\n", iface);
 
+    filter->start_position = 0;
     if (FAILED(hr = asf_reader_stop_stream(filter)))
         WARN("Failed to stop WMReader %p, hr %#lx\n", filter->reader, hr);
 

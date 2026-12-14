@@ -194,6 +194,17 @@ static inline struct asf_reader *asf_reader_from_asf_stream(struct asf_stream *s
     return CONTAINING_RECORD(stream, struct asf_reader, streams[stream->index]);
 }
 
+static BOOL asf_is_decoded_type(const WM_MEDIA_TYPE *mt)
+{
+    if (IsEqualGUID(&mt->majortype, &MEDIATYPE_Audio))
+        return IsEqualGUID(&mt->subtype, &MEDIASUBTYPE_PCM)
+                || IsEqualGUID(&mt->subtype, &MEDIASUBTYPE_IEEE_FLOAT);
+
+    return IsEqualGUID(&mt->majortype, &MEDIATYPE_Video)
+            && (IsEqualGUID(&mt->subtype, &MEDIASUBTYPE_RGB24)
+            || IsEqualGUID(&mt->subtype, &MEDIASUBTYPE_RGB32));
+}
+
 static HRESULT asf_stream_init_compressed_type(struct asf_stream *stream)
 {
     struct asf_reader *filter = asf_reader_from_asf_stream(stream);
@@ -224,7 +235,10 @@ static HRESULT asf_stream_init_compressed_type(struct asf_stream *stream)
             hr = E_OUTOFMEMORY;
         else
         {
-            if (SUCCEEDED(hr = IWMMediaProps_GetMediaType(props, mt, &size)))
+            /* The profile can report the decoded output type. Caching it as
+             * compressed would request encoded packets for a raw output pin. */
+            if (SUCCEEDED(hr = IWMMediaProps_GetMediaType(props, mt, &size))
+                    && !asf_is_decoded_type(mt))
                 hr = CopyMediaType(&stream->compressed_mt, (AM_MEDIA_TYPE *)mt);
             free(mt);
         }

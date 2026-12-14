@@ -181,6 +181,7 @@ struct asf_reader
     IWMReaderCallback *callback;
     IWMReader *reader;
 
+    BOOL native_wmvcore;
     LONGLONG start_position;
     UINT stream_count;
     struct asf_stream streams[16];
@@ -643,6 +644,23 @@ static HRESULT asf_reader_query_interface(struct strmbase_filter *iface, REFIID 
     return E_NOINTERFACE;
 }
 
+static void asf_set_audio_delivery(struct asf_reader *filter, IWMReaderAdvanced2 *reader,
+        DWORD output, const AM_MEDIA_TYPE *mt)
+{
+    DWORD advance = 100;
+    HRESULT hr;
+
+    if (!filter->native_wmvcore || !filter->filter.clock || !IsEqualGUID(&mt->majortype, &MEDIATYPE_Audio)
+            || (!IsEqualGUID(&mt->subtype, &MEDIASUBTYPE_PCM) && !IsEqualGUID(&mt->subtype, &MEDIASUBTYPE_IEEE_FLOAT)))
+        return;
+
+    /* Give the renderer some headroom between large PCM samples without
+     * changing their presentation times. Older readers may reject the hint. */
+    hr = IWMReaderAdvanced2_SetOutputSetting(reader, output, L"EarlyDataDelivery",
+            WMT_TYPE_DWORD, (BYTE *)&advance, sizeof(advance));
+    TRACE("EarlyDataDelivery %lu ms for output %lu, hr %#lx.\n", advance, output, hr);
+}
+
 static HRESULT asf_reader_init_stream(struct strmbase_filter *iface)
 {
     struct asf_reader *filter = impl_from_strmbase_filter(iface);
@@ -719,6 +737,9 @@ static HRESULT asf_reader_init_stream(struct strmbase_filter *iface)
                 break;
             }
         }
+
+        if (!compressed)
+            asf_set_audio_delivery(filter, reader_advanced, i, &stream->source.pin.mt);
 
         if (FAILED(hr = IPin_NewSegment(stream->source.pin.peer, filter->start_position, stream->seek.llStop, stream->seek.dRate)))
         {
@@ -1062,7 +1083,10 @@ static HRESULT WINAPI reader_callback_OnStatus(IWMReaderCallback *iface, WMT_STA
                     WARN("Failed to get stream media type, hr %#lx.\n", hr);
                 if (IsEqualGUID(&stream_media_type.majortype, &MEDIATYPE_Video))
                 {
-                    asf_stream_find_rgb32(stream);
+                    /* Native readers may accept a synthetic negative height but still
+                     * deliver bottom-up pixels. Keep their advertised formats. */
+                    if (!filter->native_wmvcore)
+                        asf_stream_find_rgb32(stream);
 
                     /* King of Fighters XIII requests the WMV decoder filter pins by name
                      * to connect them to a Sample Grabber filter.
@@ -1300,6 +1324,16 @@ static HRESULT asf_callback_create(struct asf_reader *filter, IWMReaderCallback 
     return S_OK;
 }
 
+/* Match the builtin image marker used by the Wine loader. */
+static BOOL asf_native_wmvcore(void)
+{
+    static const char signature[] = "Wine builtin DLL";
+    const IMAGE_DOS_HEADER *dos = (const IMAGE_DOS_HEADER *)GetModuleHandleW(L"wmvcore.dll");
+
+    return dos && (dos->e_lfanew < (LONG)(sizeof(*dos) + sizeof(signature))
+            || memcmp(dos + 1, signature, sizeof(signature)) != 0);
+}
+
 HRESULT asf_reader_create(IUnknown *outer, IUnknown **out)
 {
     struct asf_reader *object;
@@ -1314,6 +1348,8 @@ HRESULT asf_reader_create(IUnknown *outer, IUnknown **out)
         free(object);
         return hr;
     }
+    object->native_wmvcore = asf_native_wmvcore();
+    TRACE("Using %s WMVCore.\n", object->native_wmvcore ? "native" : "builtin");
     if (FAILED(hr = asf_callback_create(object, &object->callback)))
     {
         IWMReader_Release(object->reader);

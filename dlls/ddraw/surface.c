@@ -7121,12 +7121,11 @@ HRESULT ddraw_surface_create(struct ddraw *ddraw, const DDSURFACEDESC2 *surface_
         return DDERR_NOOVERLAYHW;
     }
 
-    /* GDI only presents the primary surface. Let video renderers retry
-     * without an overlay instead of flipping an invisible surface. */
-    if ((desc->ddsCaps.dwCaps & (DDSCAPS_OVERLAY | DDSCAPS_FLIP)) == (DDSCAPS_OVERLAY | DDSCAPS_FLIP)
-            && ddraw_uses_gdi_frontbuffer(ddraw))
+    /* GDI cannot composite overlays. Video renderers may retry without
+     * back buffers before falling back to an offscreen surface. */
+    if ((desc->ddsCaps.dwCaps & DDSCAPS_OVERLAY) && ddraw_uses_gdi_frontbuffer(ddraw))
     {
-        TRACE("Declining flipping overlay on the GDI frontbuffer path.\n");
+        TRACE("Declining overlay on the GDI frontbuffer path, caps %#lx.\n", desc->ddsCaps.dwCaps);
         free(texture);
         return DDERR_NOOVERLAYHW;
     }

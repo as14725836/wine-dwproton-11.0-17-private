@@ -76,7 +76,8 @@ AddReg=\
     Services, \
     SessionMgr,\
     SteamClient,\
-    ThemeManager
+    ThemeManager,\
+    VMRImageSync
 
 [DefaultInstall]
 Needs=BaseInstall
@@ -130,6 +131,7 @@ AddReg=\
     LicenseInformation,\
     MCI,\
     Misc,\
+    VMRImageSync,\
     VersionInfo
 
 [Wow64Install.ntx86]
@@ -324,6 +326,11 @@ HKCR,http\shell\open\command,,2,"""%11%\winebrowser.exe"" ""%1"""
 HKCR,https\shell\open\command,,2,"""%11%\winebrowser.exe"" ""%1"""
 HKCR,mailto\shell\open\command,,2,"""%11%\winebrowser.exe"" ""%1"""
 HKCR,steam\shell\open\command,,,"""%16426%\Steam\Steam.exe"" -- ""%1"""
+
+[VMRImageSync]
+HKCR,CLSID\{7D8AA343-6E63-4663-BE90-6B80F66540A3},,2,"VMR ImageSync"
+HKCR,CLSID\{7D8AA343-6E63-4663-BE90-6B80F66540A3}\InprocServer32,,2,"%11%\quartz.dll"
+HKCR,CLSID\{7D8AA343-6E63-4663-BE90-6B80F66540A3}\InprocServer32,"ThreadingModel",2,"Both"
 
 [ContentIndex]
 HKLM,System\CurrentControlSet\Control\ContentIndex\Language\Neutral,"WBreakerClass",,"{369647e0-17b0-11ce-9950-00aa004bbb1f}"

@@ -36,6 +36,7 @@ enum video_renderer_flags
     EVR_INIT_SERVICES = 0x2, /* Currently in InitServices() call. */
     EVR_MIXER_INITED_SERVICES = 0x4,
     EVR_PRESENTER_INITED_SERVICES = 0x8,
+    EVR_STREAMING = 0x10,
 };
 
 enum video_renderer_state
@@ -199,6 +200,34 @@ static HRESULT video_renderer_init_presenter_services(struct video_renderer *ren
     }
 
     return hr;
+}
+
+/* Preroll may deliver samples before the presentation clock starts. */
+static void video_renderer_begin_streaming(struct video_renderer *renderer)
+{
+    HRESULT hr;
+
+    if (renderer->flags & EVR_STREAMING)
+        return;
+
+    renderer->flags |= EVR_STREAMING;
+    IMFTransform_ProcessMessage(renderer->mixer, MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0);
+    if (FAILED(hr = IMFVideoPresenter_ProcessMessage(renderer->presenter, MFVP_MESSAGE_BEGINSTREAMING, 0)))
+    {
+        WARN("Failed to start presenter, hr %#lx.\n", hr);
+        renderer->flags &= ~EVR_STREAMING;
+        IMFTransform_ProcessMessage(renderer->mixer, MFT_MESSAGE_NOTIFY_END_STREAMING, 0);
+    }
+}
+
+static void video_renderer_end_streaming(struct video_renderer *renderer)
+{
+    if (!(renderer->flags & EVR_STREAMING))
+        return;
+
+    renderer->flags &= ~EVR_STREAMING;
+    IMFTransform_ProcessMessage(renderer->mixer, MFT_MESSAGE_NOTIFY_END_STREAMING, 0);
+    IMFVideoPresenter_ProcessMessage(renderer->presenter, MFVP_MESSAGE_ENDSTREAMING, 0);
 }
 
 static void video_renderer_release_presenter_services(struct video_renderer *renderer)
@@ -1491,6 +1520,7 @@ static HRESULT WINAPI video_renderer_sink_Shutdown(IMFMediaSink *iface)
     else
     {
         renderer->flags |= EVR_SHUT_DOWN;
+        video_renderer_end_streaming(renderer);
         /* Detach streams from the sink. */
         for (i = 0; i < renderer->stream_count; ++i)
         {
@@ -1560,13 +1590,16 @@ static HRESULT WINAPI video_renderer_preroll_NotifyPreroll(IMFMediaSinkPreroll *
 
     TRACE("%p, %s.\n", iface, debugstr_time(start_time));
 
-    WARN("NotifyPreroll: start_time %s, stream_count %u.\n", debugstr_time(start_time), renderer->stream_count);
+    WARN("NotifyPreroll: start_time %s, stream_count %Iu.\n", debugstr_time(start_time), renderer->stream_count);
 
     EnterCriticalSection(&renderer->cs);
     if (renderer->flags & EVR_SHUT_DOWN)
         hr = MF_E_SHUTDOWN;
     else
     {
+        if (renderer->state == EVR_STATE_STOPPED && renderer->stream_count)
+            video_renderer_begin_streaming(renderer);
+
         for (i = 0; i < renderer->stream_count; ++i)
         {
             struct video_stream *stream = renderer->streams[i];
@@ -1767,6 +1800,7 @@ static HRESULT video_renderer_configure_presenter(struct video_renderer *rendere
 
 static void video_renderer_uninitialize(struct video_renderer *renderer)
 {
+    video_renderer_end_streaming(renderer);
     video_renderer_release_services(renderer);
 
     if (renderer->mixer)
@@ -1980,8 +2014,7 @@ static HRESULT WINAPI video_renderer_clock_sink_OnClockStart(IMFClockStateSink *
 
     if (state == EVR_STATE_STOPPED)
     {
-        IMFTransform_ProcessMessage(renderer->mixer, MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0);
-        IMFVideoPresenter_ProcessMessage(renderer->presenter, MFVP_MESSAGE_BEGINSTREAMING, 0);
+        video_renderer_begin_streaming(renderer);
 
         for (i = 0; i < renderer->stream_count; ++i)
         {
@@ -2021,18 +2054,17 @@ static HRESULT WINAPI video_renderer_clock_sink_OnClockStop(IMFClockStateSink *i
     IMFTransform_ProcessMessage(renderer->mixer, MFT_MESSAGE_COMMAND_FLUSH, 0);
     IMFVideoPresenter_ProcessMessage(renderer->presenter, MFVP_MESSAGE_FLUSH, 0);
 
-    if (renderer->state == EVR_STATE_RUNNING ||
-            renderer->state == EVR_STATE_PAUSED)
+    if (renderer->state == EVR_STATE_RUNNING || renderer->state == EVR_STATE_PAUSED
+            || (renderer->flags & EVR_STREAMING))
     {
-        IMFTransform_ProcessMessage(renderer->mixer, MFT_MESSAGE_NOTIFY_END_STREAMING, 0);
-        IMFVideoPresenter_ProcessMessage(renderer->presenter, MFVP_MESSAGE_ENDSTREAMING, 0);
+        video_renderer_end_streaming(renderer);
 
         for (i = 0; i < renderer->stream_count; ++i)
         {
             struct video_stream *stream = renderer->streams[i];
 
             EnterCriticalSection(&stream->cs);
-            stream->flags &= ~(EVR_STREAM_PREROLLED | EVR_STREAM_SAMPLE_NEEDED);
+            stream->flags &= ~(EVR_STREAM_PREROLLING | EVR_STREAM_PREROLLED | EVR_STREAM_SAMPLE_NEEDED);
             LeaveCriticalSection(&stream->cs);
         }
         renderer->state = EVR_STATE_STOPPED;

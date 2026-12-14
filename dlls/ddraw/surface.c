@@ -66,6 +66,16 @@ static BOOL ddraw_gdi_is_front(struct ddraw *ddraw)
     return surface->surface_desc.ddsCaps.dwCaps & DDSCAPS_PRIMARYSURFACE;
 }
 
+static BOOL ddraw_uses_gdi_frontbuffer(struct ddraw *ddraw)
+{
+    /* Zink/Turnip (Android) silently drops presents; auto-detect via wined3d
+     * and use the GDI frontbuffer path there. WINED3D_DDRAW_FORCE_GDI forces
+     * it, WINED3D_DDRAW_FORCE_GDI_DISABLE disables it. */
+    return getenv("WINED3D_DDRAW_FORCE_GDI")
+            || (!getenv("WINED3D_DDRAW_FORCE_GDI_DISABLE")
+                && wined3d_adapter_is_broken_present(ddraw->wined3d_adapter));
+}
+
 /* This is slow, of course. Also, in case of locks, we can't prevent other
  * applications from drawing to the screen while we've locked the frontbuffer.
  * We'd like to do this in wined3d instead, but for that to work wined3d needs
@@ -151,12 +161,7 @@ HRESULT ddraw_surface_update_frontbuffer(struct ddraw_surface *surface,
      * frame, which means that the GDI drawing can only work correctly 50% of
      * the time. Testing the game Windows 98 shows this exact behaviour; the
      * buttons often fail to highlight correctly when you mouse over them. */
-    /* Zink/Turnip (Android) silently drops presents; auto-detect via wined3d
-     * and use the GDI frontbuffer path there. WINED3D_DDRAW_FORCE_GDI forces
-     * it, WINED3D_DDRAW_FORCE_GDI_DISABLE disables it. */
-    if (getenv("WINED3D_DDRAW_FORCE_GDI")
-            || (!getenv("WINED3D_DDRAW_FORCE_GDI_DISABLE")
-                && wined3d_adapter_is_broken_present(ddraw->wined3d_adapter)))
+    if (ddraw_uses_gdi_frontbuffer(ddraw))
         goto gdi_path;
     if (ddraw->swapchain_window && (!(ddraw->cooperative_level & DDSCL_EXCLUSIVE)
             || ddraw->swapchain_window == GetForegroundWindow() || ddraw_gdi_is_front(ddraw)))
@@ -7116,6 +7121,15 @@ HRESULT ddraw_surface_create(struct ddraw *ddraw, const DDSURFACEDESC2 *surface_
         return DDERR_NOOVERLAYHW;
     }
 
+    /* GDI only presents the primary surface. Let video renderers retry
+     * without an overlay instead of flipping an invisible surface. */
+    if ((desc->ddsCaps.dwCaps & (DDSCAPS_OVERLAY | DDSCAPS_FLIP)) == (DDSCAPS_OVERLAY | DDSCAPS_FLIP)
+            && ddraw_uses_gdi_frontbuffer(ddraw))
+    {
+        TRACE("Declining flipping overlay on the GDI frontbuffer path.\n");
+        free(texture);
+        return DDERR_NOOVERLAYHW;
+    }
     if (desc->ddsCaps.dwCaps2 & (DDSCAPS2_TEXTUREMANAGE | DDSCAPS2_D3DTEXTUREMANAGE))
         desc->ddsCaps.dwCaps |= DDSCAPS_SYSTEMMEMORY;
 

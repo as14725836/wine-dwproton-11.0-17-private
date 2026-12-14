@@ -163,6 +163,7 @@ struct asf_stream
     DWORD index;
     WORD number;
     AM_MEDIA_TYPE compressed_mt;
+    DWORD top_down_index;
 };
 
 struct asf_reader
@@ -301,7 +302,7 @@ static HRESULT asf_stream_query_accept(struct strmbase_pin *iface, const AM_MEDI
     return hr;
 }
 
-static HRESULT asf_stream_get_media_type(struct strmbase_pin *iface, unsigned int index, AM_MEDIA_TYPE *media_type)
+static HRESULT asf_stream_get_reader_type(struct strmbase_pin *iface, unsigned int index, AM_MEDIA_TYPE *media_type)
 {
     struct asf_stream *stream = impl_from_strmbase_pin(iface);
     struct asf_reader *filter = asf_reader_from_asf_stream(stream);
@@ -339,6 +340,61 @@ static HRESULT asf_stream_get_media_type(struct strmbase_pin *iface, unsigned in
 
     free(mt);
     IWMOutputMediaProps_Release(props);
+    return hr;
+}
+
+/* Prefer top-down RGB32 for renderers that copy scanlines directly. Offer
+ * the original bottom-up DIB immediately afterwards as a fallback. */
+static BOOL asf_can_offer_top_down(const AM_MEDIA_TYPE *mt)
+{
+    const VIDEOINFOHEADER *info = (const VIDEOINFOHEADER *)mt->pbFormat;
+
+    return IsEqualGUID(&mt->majortype, &MEDIATYPE_Video)
+            && IsEqualGUID(&mt->subtype, &MEDIASUBTYPE_RGB32)
+            && IsEqualGUID(&mt->formattype, &FORMAT_VideoInfo)
+            && info && mt->cbFormat >= sizeof(*info)
+            && info->bmiHeader.biCompression == BI_RGB && info->bmiHeader.biBitCount == 32
+            && info->bmiHeader.biHeight > 0;
+}
+
+static void asf_stream_find_rgb32(struct asf_stream *stream)
+{
+    struct asf_reader *filter = asf_reader_from_asf_stream(stream);
+    DWORD i, count;
+
+    if (FAILED(IWMReader_GetOutputFormatCount(filter->reader, stream->index, &count)))
+        return;
+
+    for (i = 0; i < count; ++i)
+    {
+        AM_MEDIA_TYPE mt = {0};
+        BOOL found;
+
+        if (asf_stream_get_reader_type(&stream->source.pin, i, &mt) != S_OK)
+            continue;
+        found = asf_can_offer_top_down(&mt);
+        FreeMediaType(&mt);
+        if (found)
+        {
+            stream->top_down_index = i;
+            break;
+        }
+    }
+}
+
+static HRESULT asf_stream_get_media_type(struct strmbase_pin *iface, unsigned int index, AM_MEDIA_TYPE *mt)
+{
+    struct asf_stream *stream = impl_from_strmbase_pin(iface);
+    DWORD extra = stream->top_down_index;
+    HRESULT hr;
+
+    hr = asf_stream_get_reader_type(iface, index > extra ? index - 1 : index, mt);
+    if (hr == S_OK && extra != MAXDWORD && index == extra && asf_can_offer_top_down(mt))
+    {
+        VIDEOINFOHEADER *info = (VIDEOINFOHEADER *)mt->pbFormat;
+
+        info->bmiHeader.biHeight = -info->bmiHeader.biHeight;
+    }
     return hr;
 }
 
@@ -988,10 +1044,13 @@ static HRESULT WINAPI reader_callback_OnStatus(IWMReaderCallback *iface, WMT_STA
                 if (FAILED(hr = asf_stream_init_compressed_type(&filter->streams[i])))
                     WARN("Failed to get compressed type for stream %lu, hr %#lx.\n", i, hr);
 
-if (FAILED(hr = asf_stream_get_media_type(&stream->source.pin, 0, &stream_media_type)))
+                stream->top_down_index = MAXDWORD;
+                if (FAILED(hr = asf_stream_get_reader_type(&stream->source.pin, 0, &stream_media_type)))
                     WARN("Failed to get stream media type, hr %#lx.\n", hr);
                 if (IsEqualGUID(&stream_media_type.majortype, &MEDIATYPE_Video))
                 {
+                    asf_stream_find_rgb32(stream);
+
                     /* King of Fighters XIII requests the WMV decoder filter pins by name
                      * to connect them to a Sample Grabber filter.
                      */

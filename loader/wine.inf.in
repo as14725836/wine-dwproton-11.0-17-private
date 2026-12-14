@@ -331,6 +331,9 @@ HKCR,steam\shell\open\command,,,"""%16426%\Steam\Steam.exe"" -- ""%1"""
 HKCR,CLSID\{7D8AA343-6E63-4663-BE90-6B80F66540A3},,2,"VMR ImageSync"
 HKCR,CLSID\{7D8AA343-6E63-4663-BE90-6B80F66540A3}\InprocServer32,,2,"%11%\quartz.dll"
 HKCR,CLSID\{7D8AA343-6E63-4663-BE90-6B80F66540A3}\InprocServer32,"ThreadingModel",2,"Both"
+HKCR,CLSID\{E4979309-7A32-495E-8A92-7B014AAD4961},,2,"VMR ImageSync 9"
+HKCR,CLSID\{E4979309-7A32-495E-8A92-7B014AAD4961}\InprocServer32,,2,"%11%\quartz.dll"
+HKCR,CLSID\{E4979309-7A32-495E-8A92-7B014AAD4961}\InprocServer32,"ThreadingModel",2,"Both"
 
 [ContentIndex]
 HKLM,System\CurrentControlSet\Control\ContentIndex\Language\Neutral,"WBreakerClass",,"{369647e0-17b0-11ce-9950-00aa004bbb1f}"

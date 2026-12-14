@@ -285,13 +285,16 @@ enum wined3d_fence_result wined3d_fence_wait(const struct wined3d_fence *fence,
 
     if (gl_info->supported[ARB_SYNC])
     {
-        /* Timeouts near 0xffffffffffffffff may immediately return GL_TIMEOUT_EXPIRED,
-         * possibly because macOS internally adds some slop to the timer. To avoid this,
-         * we use a large number that isn't near the point of overflow (macOS 10.12.5).
-         */
-        GLenum gl_ret = GL_EXTCALL(glClientWaitSync(fence->object.sync,
-                GL_SYNC_FLUSH_COMMANDS_BIT, ~(GLuint64)0 >> 1));
-        checkGLcall("glClientWaitSync");
+        unsigned int attempts = 0;
+        GLenum gl_ret;
+
+        /* Avoid overflow when drivers convert a relative timeout to an absolute
+         * deadline. Bound retries in case the GPU stops making progress. */
+        do
+        {
+            gl_ret = GL_EXTCALL(glClientWaitSync(fence->object.sync, GL_SYNC_FLUSH_COMMANDS_BIT, 1000000000));
+            checkGLcall("glClientWaitSync");
+        } while (gl_ret == GL_TIMEOUT_EXPIRED && ++attempts < 5);
 
         switch (gl_ret)
         {
@@ -300,7 +303,6 @@ enum wined3d_fence_result wined3d_fence_wait(const struct wined3d_fence *fence,
                 ret = WINED3D_FENCE_OK;
                 break;
 
-                /* We don't expect a timeout for a ~292 year wait */
             default:
                 ERR("glClientWaitSync returned %#x.\n", gl_ret);
                 ret = WINED3D_FENCE_ERROR;

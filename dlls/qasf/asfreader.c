@@ -117,7 +117,7 @@ static HRESULT WINAPI buffer_GetBufferAndLength(INSSBuffer *iface, BYTE **data, 
 {
     struct buffer *impl = impl_from_INSSBuffer(iface);
     TRACE("iface %p, data %p, size %p.\n", iface, data, size);
-    *size = IMediaSample_GetSize(impl->sample);
+    *size = IMediaSample_GetActualDataLength(impl->sample);
     return IMediaSample_GetPointer(impl->sample, data);
 }
 

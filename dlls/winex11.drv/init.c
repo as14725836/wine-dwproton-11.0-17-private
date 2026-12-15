@@ -468,7 +468,7 @@ static void x11drv_client_surface_update( struct client_surface *client )
     client_surface_update_offscreen( hwnd, surface );
 }
 
-static void X11DRV_client_surface_present( struct client_surface *client, HDC hdc )
+static void x11drv_present_offscreen( struct client_surface *client, HDC hdc )
 {
     struct x11drv_client_surface *surface = impl_from_client_surface( client );
     HWND hwnd = client->hwnd, toplevel = NtUserGetAncestor( hwnd, GA_ROOT );
@@ -478,11 +478,7 @@ static void X11DRV_client_surface_present( struct client_surface *client, HDC hd
     XVisualInfo vis;
     Drawable window;
     HRGN region;
-
-    client_surface_update_geometry( hwnd, surface );
-    client_surface_update_offscreen( hwnd, surface );
-
-    if (!hdc) return;
+    BOOL fullscreen;
 
     if (hwnd && (win_surface = window_surface_get( hwnd )))
     {
@@ -506,7 +502,8 @@ static void X11DRV_client_surface_present( struct client_surface *client, HDC hd
 
     window = X11DRV_get_whole_window( toplevel );
 
-    if (toplevel == hwnd && NtUserGetPresentRect( toplevel, &rect_dst, -1 /* raw dpi */ ))
+    fullscreen = toplevel == hwnd && NtUserGetPresentRect( toplevel, &rect_dst, -1 /* raw dpi */ );
+    if (fullscreen)
     {
         region = 0; /* window is exclusive fullscreen, ignore everything else */
         OffsetRect( &rect_dst, -rect_dst.left, -rect_dst.top );
@@ -530,7 +527,9 @@ static void X11DRV_client_surface_present( struct client_surface *client, HDC hd
 
     if (get_dc_drawable( surface->hdc_dst, &rect ) != window || !EqualRect( &rect, &rect_dst ))
         set_dc_drawable( surface->hdc_dst, window, &rect_dst, IncludeInferiors, &vis );
-    if (region) NtGdiExtSelectClipRgn( surface->hdc_dst, region, RGN_COPY );
+    /* Clear the previous clip when returning to exclusive fullscreen. */
+    if (fullscreen) TRACE( "Clearing fullscreen destination clip for hwnd %p.\n", hwnd );
+    if (region || fullscreen) NtGdiExtSelectClipRgn( surface->hdc_dst, region, RGN_COPY );
 
     NtGdiStretchBlt( surface->hdc_dst, 0, 0, rect_dst.right - rect_dst.left, rect_dst.bottom - rect_dst.top,
                      surface->hdc_src, 0, 0, surface->rect.right, surface->rect.bottom, SRCCOPY, 0 );
@@ -538,6 +537,22 @@ static void X11DRV_client_surface_present( struct client_surface *client, HDC hd
 
 done:
     if (region) NtGdiDeleteObjectApp( region );
+}
+
+static void X11DRV_client_surface_present( struct client_surface *client, HDC hdc )
+{
+    HWND hwnd = client->hwnd;
+    HDC acquired = 0;
+
+    /* win32u selected the DC before we refreshed the window state. */
+    x11drv_client_surface_update( client );
+    if (!!hdc != !!client->offscreen)
+        TRACE( "Present DC mismatch hwnd %p, hdc %p, offscreen %d.\n", hwnd, hdc, !!client->offscreen );
+    if (!client->offscreen) return;
+    if (!hdc) hdc = acquired = NtUserGetDCEx( hwnd, 0, DCX_CACHE | DCX_USESTYLE );
+    if (!hdc) return;
+    x11drv_present_offscreen( client, hdc );
+    if (acquired) NtUserReleaseDC( hwnd, acquired );
 }
 
 static const struct client_surface_funcs x11drv_client_surface_funcs =

@@ -1414,12 +1414,116 @@ void WINAPI Wow64PrepareForException( EXCEPTION_RECORD *rec, CONTEXT *context )
 #endif
 
 
+/* Wine hack: ring3 privileged instructions (cli/sti/hlt/in/out/mov crX,drX) executed by
+ * packers such as Themida.  The fault has to reach the 32-bit guest SEH handler first,
+ * because the packer expects it there.  Only when the very same instruction faults again,
+ * that is the guest handler made no progress and the context was not written back, the
+ * instruction is stepped over instead of raising the exception forever.
+ */
+#define WOW64_PRIV_TRACK_SIZE 64
+static struct
+{
+    DWORD tid;
+    DWORD eip;
+} priv_track[WOW64_PRIV_TRACK_SIZE];
+static LONG priv_track_lock;
+
+static BOOL wow64_skip_priv_instruction( I386_CONTEXT *ctx )
+{
+    BYTE instr[8];
+    SIZE_T read = 0;
+    DWORD len = 0;
+
+    if (NtReadVirtualMemory( GetCurrentProcess(), (void *)(ULONG_PTR)ctx->Eip,
+                             instr, sizeof(instr), &read ) || !read)
+        return FALSE;
+    switch (instr[0])
+    {
+    case 0xfa: /* cli */
+    case 0xfb: /* sti */
+    case 0xf4: /* hlt */
+    case 0x6c: case 0x6d: case 0x6e: case 0x6f: /* ins/outs */
+    case 0xec: case 0xed: case 0xee: case 0xef: /* in/out dx */
+        len = 1;
+        break;
+    case 0xe4: case 0xe5: case 0xe6: case 0xe7: /* in/out imm8 */
+        len = 2;
+        break;
+    case 0x0f:
+        if (read >= 2 && instr[1] >= 0x06 && instr[1] <= 0x09) len = 2; /* clts/invd/wbinvd */
+        else if (read >= 2 && instr[1] >= 0x20 && instr[1] <= 0x23) len = 3; /* mov crX/drX */
+        break;
+    default:
+        return FALSE;
+    }
+    ctx->Eip += len;
+    return TRUE;
+}
+
+/* returns TRUE when this thread already faulted at the very same address */
+static BOOL wow64_priv_instruction_repeated( DWORD tid, DWORD eip )
+{
+    unsigned int i;
+    BOOL ret = FALSE;
+
+    while (InterlockedCompareExchange( &priv_track_lock, 1, 0 )) YieldProcessor();
+    for (i = 0; i < ARRAY_SIZE(priv_track); i++)
+    {
+        if (priv_track[i].tid == tid && priv_track[i].eip == eip)
+        {
+            priv_track[i].tid = 0;
+            priv_track[i].eip = 0;
+            ret = TRUE;
+            break;
+        }
+    }
+    if (!ret)
+    {
+        for (i = 0; i < ARRAY_SIZE(priv_track); i++)
+        {
+            if (!priv_track[i].tid)
+            {
+                priv_track[i].tid = tid;
+                priv_track[i].eip = eip;
+                break;
+            }
+        }
+        if (i == ARRAY_SIZE(priv_track))
+        {
+            i = (tid / 4) % ARRAY_SIZE(priv_track);
+            priv_track[i].tid = tid;
+            priv_track[i].eip = eip;
+        }
+    }
+    InterlockedExchange( &priv_track_lock, 0 );
+    return ret;
+}
+
 /**********************************************************************
  *           Wow64PassExceptionToGuest  (wow64.@)
  */
 void WINAPI Wow64PassExceptionToGuest( EXCEPTION_POINTERS *ptrs )
 {
     EXCEPTION_RECORD32 rec32;
+
+    if (ptrs->ExceptionRecord->ExceptionCode == EXCEPTION_PRIV_INSTRUCTION &&
+        current_machine == IMAGE_FILE_MACHINE_I386)
+    {
+        I386_CONTEXT priv_ctx = { 0 };
+        DWORD tid = HandleToULong( NtCurrentTeb()->ClientId.UniqueThread );
+
+        priv_ctx.ContextFlags = CONTEXT_I386_ALL;
+        if (!pBTCpuGetContext( GetCurrentThread(), GetCurrentProcess(), NULL, &priv_ctx ) &&
+            wow64_priv_instruction_repeated( tid, priv_ctx.Eip ))
+        {
+            FIXME( "wow64: privileged instr at %08lx not handled by guest, skipping\n", priv_ctx.Eip );
+            if (wow64_skip_priv_instruction( &priv_ctx ))
+            {
+                pBTCpuSetContext( GetCurrentThread(), GetCurrentProcess(), NULL, &priv_ctx );
+                return;
+            }
+        }
+    }
 
     exception_record_64to32( &rec32, ptrs->ExceptionRecord );
     call_user_exception_dispatcher( &rec32, NULL, ptrs->ContextRecord );

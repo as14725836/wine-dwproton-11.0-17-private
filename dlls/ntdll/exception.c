@@ -211,6 +211,18 @@ NTSTATUS WINAPI dispatch_exception( EXCEPTION_RECORD *rec, CONTEXT *context )
             WINE_BACKTRACE_LOG( "--- Exception %#lx at %s.\n", rec->ExceptionCode, buffer );
         else
             WINE_BACKTRACE_LOG( "--- Exception %#lx.\n", rec->ExceptionCode );
+        {
+            MEMORY_BASIC_INFORMATION mbi;
+            SIZE_T len = 0;
+
+            if (!NtQueryVirtualMemory( NtCurrentProcess(), rec->ExceptionAddress, MemoryBasicInformation,
+                                       &mbi, sizeof(mbi), &len ))
+                WINE_BACKTRACE_LOG( "--- region base %p alloc %p size %lx state %lx protect %lx type %lx\n",
+                                    mbi.BaseAddress, mbi.AllocationBase, (unsigned long)mbi.RegionSize,
+                                    (unsigned long)mbi.State, (unsigned long)mbi.Protect, (unsigned long)mbi.Type );
+            else
+                WINE_BACKTRACE_LOG( "--- region query failed for %p\n", rec->ExceptionAddress );
+        }
     }
 
     switch (rec->ExceptionCode)

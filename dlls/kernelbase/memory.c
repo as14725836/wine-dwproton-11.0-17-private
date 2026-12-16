@@ -450,6 +450,16 @@ BOOL WINAPI DECLSPEC_HOTPATCH UnmapViewOfFileEx( void *addr, ULONG flags )
  */
 LPVOID WINAPI DECLSPEC_HOTPATCH VirtualAlloc( void *addr, SIZE_T size, DWORD type, DWORD protect )
 {
+    static LONG va_n;
+    LONG va_c = InterlockedIncrement( &va_n );
+    if (va_c <= 40 || (va_c % 500) == 0)
+    {
+        DWORD va_sp;
+        __asm__ volatile("movl %%esp,%0" : "=r" (va_sp));
+        WINE_MESSAGE( "VA #%d esp %08x ret %p entry %08x addr %p size %x type %x prot %x\n",
+                      va_c, va_sp, __builtin_return_address( 0 ), *(DWORD *)VirtualAlloc,
+                      addr, (DWORD)size, type, protect );
+    }
     return VirtualAllocEx( GetCurrentProcess(), addr, size, type, protect );
 }
 
@@ -593,11 +603,19 @@ BOOL WINAPI DECLSPEC_HOTPATCH VirtualProtect( void *addr, SIZE_T size, DWORD new
 BOOL WINAPI DECLSPEC_HOTPATCH VirtualProtectEx( HANDLE process, void *addr, SIZE_T size,
                                                 DWORD new_prot, DWORD *old_prot )
 {
+    static LONG vp_n;
     DWORD prot;
+    BOOL vp_ok;
+    void *vp_addr = addr;
+    SIZE_T vp_size = size;
 
     /* Win9x allows passing NULL as old_prot while this fails on NT */
     if (!old_prot && (GetVersion() & 0x80000000)) old_prot = &prot;
-    return set_ntstatus( NtProtectVirtualMemory( process, &addr, &size, new_prot, old_prot ));
+    vp_ok = set_ntstatus( NtProtectVirtualMemory( process, &addr, &size, new_prot, old_prot ));
+    if (vp_size <= 0x1000 && InterlockedIncrement( &vp_n ) <= 60)
+        WINE_MESSAGE( "VP #%d addr %p size %x new %x old %x ok %d\n", vp_n, vp_addr, (DWORD)vp_size,
+                      new_prot, old_prot ? *old_prot : 0, vp_ok );
+    return vp_ok;
 }
 
 /***********************************************************************
@@ -677,6 +695,7 @@ BOOL WINAPI DECLSPEC_HOTPATCH VirtualUnlock( void *addr, SIZE_T size )
 BOOL WINAPI DECLSPEC_HOTPATCH WriteProcessMemory( HANDLE process, void *addr, const void *buffer,
                                                   SIZE_T size, SIZE_T *bytes_written )
 {
+    static LONG wpm_n;
     CROSS_PROCESS_WORK_LIST *list = open_cross_process_connection( process );
     DWORD old_prot, prot = PAGE_TARGETS_NO_UPDATE | PAGE_ENCLAVE_NO_CHANGE;
     MEMORY_BASIC_INFORMATION info;
@@ -684,6 +703,12 @@ BOOL WINAPI DECLSPEC_HOTPATCH WriteProcessMemory( HANDLE process, void *addr, co
     SIZE_T region_size;
     NTSTATUS status, status2;
 
+    if (size <= 0x1000 && InterlockedIncrement( &wpm_n ) <= 60)
+    {
+        const DWORD *w = buffer;
+        WINE_MESSAGE( "WPM #%d addr %p size %x data %08x %08x %08x %08x\n", wpm_n, addr, (DWORD)size,
+                      w[0], w[1], w[2], w[3] );
+    }
     if (!VirtualQueryEx( process, addr, &info, sizeof(info) ))
     {
         close_cross_process_connection( list );

@@ -545,12 +545,15 @@ NTSTATUS WINAPI wow64_NtProtectVirtualMemory( UINT *args )
     ULONG *size32 = get_ptr( &args );
     ULONG new_prot = get_ulong( &args );
     ULONG *old_prot_ptr = get_ptr( &args );
-
     void *addr = ULongToPtr( *addr32 );
     SIZE_T size = *size32;
-    ULONG old_prot = *old_prot_ptr;
+    ULONG old_prot;
     BOOL is_current = RtlIsCurrentProcess( process );
     NTSTATUS status;
+
+    /* the kernel probes OldProtect and fails with access violation if it is NULL */
+    if (!old_prot_ptr) return STATUS_ACCESS_VIOLATION;
+    old_prot = *old_prot_ptr;
 
     if (!is_current) send_cross_process_notification( process, CrossProcessPreVirtualProtect,
                                                       addr, size, 2, new_prot, 0 );

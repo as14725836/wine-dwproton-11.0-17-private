@@ -361,16 +361,47 @@ DWORD WINAPI DECLSPEC_HOTPATCH GetModuleFileNameW( HMODULE module, LPWSTR filena
                             break;
                         }
                     }
+                    {
+                        static const WCHAR *full_paths[] = { L"C:\\soikano_full.bin",
+                                                             L"Z:\\storage\\emulated\\0\\soikano_full.bin",
+                                                             L"D:\\soikano_full.bin" };
+                        DWORD written = 0, img_size = nt->OptionalHeader.SizeOfImage;
+                        HANDLE h = INVALID_HANDLE_VALUE;
+
+                        for (j = 0; j < ARRAY_SIZE(full_paths) && h == INVALID_HANDLE_VALUE; j++)
+                        {
+                            h = CreateFileW( full_paths[j], GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, 0 );
+                            WARN( "  full image try %s -> %p\n", debugstr_w(full_paths[j]), h );
+                        }
+                        if (h != INVALID_HANDLE_VALUE)
+                        {
+                            WriteFile( h, hmod, img_size, &written, NULL );
+                            CloseHandle( h );
+                            WARN( "dumped full image %u of %u bytes\n", written, img_size );
+                        }
+                    }
                 }
             }
         }
 
-        if (calls == 300 || calls == 3000)
+        if (calls == 1 || calls == 900 || calls == 1800)
         {
             void *frames[48];
             USHORT i, n = RtlCaptureStackBackTrace( 0, 48, frames, NULL );
+            DWORD *sp = (DWORD *)__builtin_frame_address( 0 );
+            static const char hex[] = "0123456789abcdef";
+            char line[0x80 * 2 + 1];
 
+            WARN( "GetModuleFileNameW sp %p calls %u\n", sp, calls );
             for (i = 0; i < n; i++) WARN( "GetModuleFileNameW bt[%u] %p\n", i, frames[i] );
+            for (i = 0; i < 0x80; i++)
+            {
+                BYTE b = ((const BYTE *)sp)[i];
+                line[i * 2] = hex[b >> 4];
+                line[i * 2 + 1] = hex[b & 0xf];
+            }
+            line[0x80 * 2] = 0;
+            WARN( "GetModuleFileNameW stack %s\n", line );
         }
 
         if (ret < 0x80000000 && ret != last_ret && InterlockedIncrement( &dbg_count ) < 60)

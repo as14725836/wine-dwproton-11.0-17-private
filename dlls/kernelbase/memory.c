@@ -626,9 +626,28 @@ SIZE_T WINAPI DECLSPEC_HOTPATCH VirtualQueryEx( HANDLE process, LPCVOID addr,
                                                 PMEMORY_BASIC_INFORMATION info, SIZE_T len )
 {
     SIZE_T ret;
+    static LONG vq_count;
 
     if (!set_ntstatus( NtQueryVirtualMemory( process, addr, MemoryBasicInformation, info, len, &ret )))
+    {
+        if ((UINT_PTR)addr >= 0x7ff00000)
+            WARN( "VQ failed addr %p\n", addr );
         return 0;
+    }
+
+    {
+        UINT_PTR next = (UINT_PTR)info->BaseAddress + info->RegionSize;
+        LONG n = InterlockedIncrement( &vq_count );
+
+        if (n <= 100)
+            WARN( "VQ #%d addr %p -> base %p size %x state %x protect %x type %x next %p\n",
+                  n, addr, info->BaseAddress, (DWORD)info->RegionSize, info->State,
+                  info->Protect, info->Type, (void *)next );
+        else if (next < (UINT_PTR)addr || (UINT_PTR)addr >= 0x7ff00000)
+            WARN( "VQ #%d addr %p -> base %p size %x state %x protect %x next %p\n",
+                  n, addr, info->BaseAddress, (DWORD)info->RegionSize, info->State,
+                  info->Protect, (void *)next );
+    }
     return ret;
 }
 

@@ -1515,6 +1515,8 @@ static void wow64_log_stack_overflow(void)
     UINT shown = 0, total = 0;
     DWORD uniq[12];
     UINT nuniq = 0;
+    DWORD guestptr[8];
+    UINT nguest = 0;
     ctx.ContextFlags = CONTEXT_I386_ALL;
     if (pBTCpuGetContext( GetCurrentThread(), GetCurrentProcess(), NULL, &ctx )) return;
 
@@ -1546,6 +1548,12 @@ static void wow64_log_stack_overflow(void)
 
             if (v < 0x400000 || v >= 0x7f000000) continue;
             total++;
+            if (v < 0x900000 && nguest < ARRAY_SIZE(guestptr))
+            {
+                UINT g;
+                for (g = 0; g < nguest; g++) if (guestptr[g] == v) break;
+                if (g == nguest) guestptr[nguest++] = v;
+            }
             if (nuniq < ARRAY_SIZE(uniq))
             {
                 UINT k;
@@ -1609,6 +1617,10 @@ static void wow64_log_stack_overflow(void)
     {
         UINT k;
         for (k = 0; k < nuniq; k++) wow64_dump_code( uniq[k] );
+    }
+    {
+        UINT k;
+        for (k = 0; k < nguest; k++) wow64_dump_code( guestptr[k] );
     }
 }
 

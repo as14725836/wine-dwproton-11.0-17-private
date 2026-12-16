@@ -305,6 +305,28 @@ DWORD WINAPI DECLSPEC_HOTPATCH GetModuleFileNameW( HMODULE module, LPWSTR filena
     UNICODE_STRING name;
     NTSTATUS status;
 
+    {
+        static LONG dbg_count;
+        UINT_PTR ret = (UINT_PTR)__builtin_return_address( 0 );
+
+        if (InterlockedIncrement( &dbg_count ) < 60 && ret > 0x400000 && ret < 0x70000000)
+        {
+            static const char hex[] = "0123456789abcdef";
+            const BYTE *p = (const BYTE *)(ret - 0x20);
+            char buf[0x50 * 3 + 1];
+            unsigned int i;
+
+            for (i = 0; i < 0x50; i++)
+            {
+                buf[i * 3] = hex[p[i] >> 4];
+                buf[i * 3 + 1] = hex[p[i] & 0xf];
+                buf[i * 3 + 2] = ' ';
+            }
+            buf[0x50 * 3] = 0;
+            WARN( "GetModuleFileNameW caller %p: %s\n", (void *)ret, buf );
+        }
+    }
+
     if (!module && (0 && (win16_tib = NtCurrentTeb()->Tib.SubSystemTib)) && win16_tib->exe_name)
     {
         len = min( size, win16_tib->exe_name->Length / sizeof(WCHAR) );

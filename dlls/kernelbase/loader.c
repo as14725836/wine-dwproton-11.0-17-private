@@ -314,6 +314,44 @@ DWORD WINAPI DECLSPEC_HOTPATCH GetModuleFileNameW( HMODULE module, LPWSTR filena
         UINT_PTR ret = (UINT_PTR)__builtin_return_address( 0 );
         LONG calls = InterlockedIncrement( &call_count );
 
+        {
+            static LONG image_dumped;
+            void *hmod;
+
+            if (!image_dumped && ret < 0x80000000)
+            {
+                RtlPcToFileHeader( (void *)ret, &hmod );
+                if (hmod == NtCurrentTeb()->Peb->ImageBaseAddress &&
+                    !InterlockedExchange( &image_dumped, 1 ))
+                {
+                    IMAGE_DOS_HEADER *dos = (IMAGE_DOS_HEADER *)hmod;
+                    IMAGE_NT_HEADERS *nt = (IMAGE_NT_HEADERS *)((char *)hmod + dos->e_lfanew);
+                    IMAGE_SECTION_HEADER *sec = IMAGE_FIRST_SECTION( nt );
+                    DWORD rva = (UINT_PTR)ret - (UINT_PTR)hmod, i;
+
+                    for (i = 0; i < nt->FileHeader.NumberOfSections; i++, sec++)
+                    {
+                        if (rva >= sec->VirtualAddress &&
+                            rva < sec->VirtualAddress + max( sec->Misc.VirtualSize, sec->SizeOfRawData ))
+                        {
+                            DWORD size = sec->Misc.VirtualSize, written = 0;
+                            HANDLE h = CreateFileW( L"D:\\soikano_dump.bin", GENERIC_WRITE, 0, NULL,
+                                                    CREATE_ALWAYS, 0, 0 );
+                            WARN( "dumping section %u at %p size %x handle %p\n", i,
+                                  (char *)hmod + sec->VirtualAddress, size, h );
+                            if (h != INVALID_HANDLE_VALUE)
+                            {
+                                WriteFile( h, (char *)hmod + sec->VirtualAddress, size, &written, NULL );
+                                CloseHandle( h );
+                                WARN( "dumped %u bytes\n", written );
+                            }
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+
         if (calls == 300 || calls == 3000)
         {
             void *frames[48];

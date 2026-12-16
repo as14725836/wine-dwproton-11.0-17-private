@@ -4019,17 +4019,35 @@ NTSTATUS WINAPI DECLSPEC_HOTPATCH LdrLoadDll(LPCWSTR search_path, DWORD *load_fl
 
 
 /******************************************************************
+ *		find_peb_module_entry
+ *
+ * Look for a module entry by base address directly in the PEB loader list,
+ * including entries that are not tracked by our internal modref list.
+ */
+static LDR_DATA_TABLE_ENTRY *find_peb_module_entry( HMODULE base )
+{
+    PEB_LDR_DATA *ldr = NtCurrentTeb()->Peb->Ldr;
+    LIST_ENTRY *mark, *entry;
+
+    if (!ldr) return NULL;
+    mark = &ldr->InLoadOrderModuleList;
+    for (entry = mark->Flink; entry && entry != mark; entry = entry->Flink)
+    {
+        LDR_DATA_TABLE_ENTRY *mod = (LDR_DATA_TABLE_ENTRY *)entry;
+        if (mod->DllBase == base) return mod;
+    }
+    return NULL;
+}
+
+/******************************************************************
  *		LdrGetDllFullName (NTDLL.@)
  */
 NTSTATUS WINAPI LdrGetDllFullName( HMODULE module, UNICODE_STRING *name )
 {
     WINE_MODREF *wm;
     NTSTATUS status;
-
     TRACE( "module %p, name %p.\n", module, name );
-
     if (!module) module = NtCurrentTeb()->Peb->ImageBaseAddress;
-
     RtlEnterCriticalSection( &loader_section );
     wm = get_modref( module );
     if (wm)
@@ -4037,9 +4055,41 @@ NTSTATUS WINAPI LdrGetDllFullName( HMODULE module, UNICODE_STRING *name )
         RtlCopyUnicodeString( name, &wm->ldr.FullDllName );
         if (name->MaximumLength < wm->ldr.FullDllName.Length + sizeof(WCHAR)) status = STATUS_BUFFER_TOO_SMALL;
         else status = STATUS_SUCCESS;
-    } else status = STATUS_DLL_NOT_FOUND;
-    RtlLeaveCriticalSection( &loader_section );
+    }
+    else
+    {
+        LDR_DATA_TABLE_ENTRY *entry = find_peb_module_entry( module );
+        const UNICODE_STRING *peb_name = entry ? &entry->FullDllName : NULL;
 
+        if (!peb_name || !peb_name->Length) peb_name = entry ? &entry->BaseDllName : NULL;
+        if (peb_name && peb_name->Length)
+        {
+            WARN( "module %p is not in the modref list, using PEB name %s\n",
+                  module, debugstr_wn( peb_name->Buffer, peb_name->Length / sizeof(WCHAR) ));
+            RtlCopyUnicodeString( name, (UNICODE_STRING *)peb_name );
+            if (name->MaximumLength < peb_name->Length + sizeof(WCHAR)) status = STATUS_BUFFER_TOO_SMALL;
+            else status = STATUS_SUCCESS;
+        }
+        else
+        {
+            static LONG dumped;
+            if (InterlockedIncrement( &dumped ) <= 4)
+            {
+                PEB_LDR_DATA *ldr = NtCurrentTeb()->Peb->Ldr;
+                LIST_ENTRY *mark = &ldr->InLoadOrderModuleList, *e;
+                WARN( "module %p not found, PEB loader list:\n", module );
+                for (e = mark->Flink; e && e != mark; e = e->Flink)
+                {
+                    LDR_DATA_TABLE_ENTRY *mod = (LDR_DATA_TABLE_ENTRY *)e;
+                    WARN( "  base %p size %08x full %s base %s\n", mod->DllBase, mod->SizeOfImage,
+                          debugstr_wn( mod->FullDllName.Buffer, mod->FullDllName.Length / sizeof(WCHAR) ),
+                          debugstr_wn( mod->BaseDllName.Buffer, mod->BaseDllName.Length / sizeof(WCHAR) ));
+                }
+            }
+            status = STATUS_DLL_NOT_FOUND;
+        }
+    }
+    RtlLeaveCriticalSection( &loader_section );
     return status;
 }
 

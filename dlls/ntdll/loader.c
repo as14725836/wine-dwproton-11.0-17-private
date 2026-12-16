@@ -4026,7 +4026,7 @@ NTSTATUS WINAPI DECLSPEC_HOTPATCH LdrLoadDll(LPCWSTR search_path, DWORD *load_fl
  */
 static LDR_DATA_TABLE_ENTRY *find_peb_module_entry( HMODULE base )
 {
-    PEB_LDR_DATA *ldr = NtCurrentTeb()->Peb->Ldr;
+    PEB_LDR_DATA *ldr = NtCurrentTeb()->Peb->LdrData;
     LIST_ENTRY *mark, *entry;
 
     if (!ldr) return NULL;
@@ -4075,7 +4075,7 @@ NTSTATUS WINAPI LdrGetDllFullName( HMODULE module, UNICODE_STRING *name )
             static LONG dumped;
             if (InterlockedIncrement( &dumped ) <= 4)
             {
-                PEB_LDR_DATA *ldr = NtCurrentTeb()->Peb->Ldr;
+                PEB_LDR_DATA *ldr = NtCurrentTeb()->Peb->LdrData;
                 LIST_ENTRY *mark = &ldr->InLoadOrderModuleList, *e;
                 WARN( "module %p not found, PEB loader list:\n", module );
                 for (e = mark->Flink; e && e != mark; e = e->Flink)

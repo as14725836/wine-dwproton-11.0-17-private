@@ -280,21 +280,27 @@ NTSTATUS WINAPI dispatch_exception( EXCEPTION_RECORD *rec, CONTEXT *context )
                     WINE_BACKTRACE_LOG( "--- page %p: %s\n", pbase + off, line );
                 }
                 {
-                    DWORD stk[32];
-                    char sbuf[32 * 9 + 1];
-                    SIZE_T sgot = 0, n, j;
+                    DWORD stk[144];
+                    char sbuf[8 * 9 + 1];
+                    SIZE_T sgot = 0, n, j, col;
+                    const char *sbase = (const char *)(ULONG_PTR)context->Esp - 0x40;
 
-                    if (!NtReadVirtualMemory( NtCurrentProcess(), (void *)context->Esp, stk, sizeof(stk), &sgot ) && sgot >= 16)
+                    if (!NtReadVirtualMemory( NtCurrentProcess(), sbase, stk, sizeof(stk), &sgot ) && sgot >= 16)
                     {
                         n = sgot / 4;
-                        for (j = 0; j < n && j < 32; j++)
+                        for (j = 0; j < n; j += 8)
                         {
-                            unsigned v = stk[j];
-                            for (k = 0; k < 8; k++) sbuf[9 * j + k] = hexd[(v >> (28 - 4 * k)) & 15];
-                            sbuf[9 * j + 8] = ' ';
+                            col = 0;
+                            for (k = j; k < n && k < j + 8; k++, col++)
+                            {
+                                unsigned v = stk[k];
+                                SIZE_T b;
+                                for (b = 0; b < 8; b++) sbuf[9 * col + b] = hexd[(v >> (28 - 4 * b)) & 15];
+                                sbuf[9 * col + 8] = ' ';
+                            }
+                            sbuf[9 * col - 1] = 0;
+                            WINE_BACKTRACE_LOG( "--- stack %p: %s\n", sbase + 4 * j, sbuf );
                         }
-                        sbuf[9 * j - 1] = 0;
-                        WINE_BACKTRACE_LOG( "--- stack %p: %s\n", (void *)context->Esp, sbuf );
                     }
                 }
             }

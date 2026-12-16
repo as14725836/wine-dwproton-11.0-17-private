@@ -1499,6 +1499,8 @@ static BOOL wow64_priv_instruction_repeated( DWORD tid, DWORD eip )
     return ret;
 }
 
+static void wow64_dump_code( ULONG_PTR addr );
+
 /**********************************************************************
  *           wow64_log_stack_overflow
  *
@@ -1511,7 +1513,8 @@ static void wow64_log_stack_overflow(void)
     MEMORY_BASIC_INFORMATION info;
     ULONG_PTR sp, addr, end;
     UINT shown = 0, total = 0;
-
+    DWORD uniq[12];
+    UINT nuniq = 0;
     ctx.ContextFlags = CONTEXT_I386_ALL;
     if (pBTCpuGetContext( GetCurrentThread(), GetCurrentProcess(), NULL, &ctx )) return;
 
@@ -1543,6 +1546,12 @@ static void wow64_log_stack_overflow(void)
 
             if (v < 0x400000 || v >= 0x7f000000) continue;
             total++;
+            if (nuniq < ARRAY_SIZE(uniq))
+            {
+                UINT k;
+                for (k = 0; k < nuniq; k++) if (uniq[k] == v) break;
+                if (k == nuniq) uniq[nuniq++] = v;
+            }
             if (shown < 80)
             {
                 ERR( "wow64:   stack[%08x] = %08x\n", (unsigned int)(i - sp), v );
@@ -1552,6 +1561,35 @@ static void wow64_log_stack_overflow(void)
         addr = next;
     }
     ERR( "wow64: stack scan found %u code pointers\n", total );
+    {
+        UINT k;
+        for (k = 0; k < nuniq; k++) wow64_dump_code( uniq[k] );
+    }
+}
+
+/**********************************************************************
+ *           wow64_dump_code
+ *
+ * Diagnostic helper: hexdump guest code around a 32-bit address.
+ */
+static void wow64_dump_code( ULONG_PTR addr )
+{
+    BYTE buf[64];
+    SIZE_T got = 0;
+    UINT i;
+
+    if (addr < 0x20) return;
+    if (NtReadVirtualMemory( GetCurrentProcess(), (void *)(addr - 0x20), buf, sizeof(buf), &got ) ||
+        got != sizeof(buf))
+        return;
+    ERR( "wow64: code around %08x:\n", (unsigned int)addr );
+    for (i = 0; i < sizeof(buf); i += 16)
+    {
+        ERR( "wow64:   %08x: %02x %02x %02x %02x %02x %02x %02x %02x  %02x %02x %02x %02x %02x %02x %02x %02x\n",
+             (unsigned int)(addr - 0x20 + i),
+             buf[i], buf[i + 1], buf[i + 2], buf[i + 3], buf[i + 4], buf[i + 5], buf[i + 6], buf[i + 7],
+             buf[i + 8], buf[i + 9], buf[i + 10], buf[i + 11], buf[i + 12], buf[i + 13], buf[i + 14], buf[i + 15] );
+    }
 }
 
 

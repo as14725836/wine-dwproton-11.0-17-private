@@ -6129,6 +6129,9 @@ static unsigned int fill_basic_memory_info( const void *addr, MEMORY_BASIC_INFOR
         }
         else
         {
+            /* the free region cannot extend beyond the user address space */
+            if (alloc_end > (char *)user_space_limit) alloc_end = user_space_limit;
+            info->RegionSize        = alloc_end - base;
             info->State             = MEM_FREE;
             info->Protect           = PAGE_NOACCESS;
             info->AllocationBase    = 0;

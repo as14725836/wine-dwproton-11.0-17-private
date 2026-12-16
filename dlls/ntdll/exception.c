@@ -223,6 +223,33 @@ NTSTATUS WINAPI dispatch_exception( EXCEPTION_RECORD *rec, CONTEXT *context )
             else
                 WINE_BACKTRACE_LOG( "--- region query failed for %p\n", rec->ExceptionAddress );
         }
+        {
+            unsigned char code[32];
+            SIZE_T got = 0, off = 8;
+            const char *p = (const char *)rec->ExceptionAddress;
+
+            if ((ULONG_PTR)p < 8 || NtReadVirtualMemory( NtCurrentProcess(), p - 8, code, 32, &got ) || got <= 8)
+            {
+                off = 0;
+                got = 0;
+                if (NtReadVirtualMemory( NtCurrentProcess(), p, code, 16, &got ) || !got) got = 0;
+            }
+            if (got)
+            {
+                static const char hexd[] = "0123456789abcdef";
+                char hex[3 * 32 + 1];
+                SIZE_T k;
+
+                for (k = 0; k < got; k++)
+                {
+                    hex[3 * k] = hexd[code[k] >> 4];
+                    hex[3 * k + 1] = hexd[code[k] & 15];
+                    hex[3 * k + 2] = ' ';
+                }
+                hex[3 * k - 1] = 0;
+                WINE_BACKTRACE_LOG( "--- code-%d: %s\n", (int)off, hex );
+            }
+        }
     }
 
     switch (rec->ExceptionCode)

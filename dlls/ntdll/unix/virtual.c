@@ -5933,8 +5933,12 @@ NTSTATUS WINAPI NtProtectVirtualMemory( HANDLE process, PVOID *addr_ptr, SIZE_T 
 
     TRACE("%p %p %08lx %08x\n", process, addr, size, new_prot );
 
+    vprot = 0;
     if (!old_prot)
+    {
+        WINE_MESSAGE( "VNU-null-oldproc proc %p addr %p size %lx new %x\n", process, addr, size, new_prot );
         return STATUS_ACCESS_VIOLATION;
+    }
 
     if (process != NtCurrentProcess())
     {
@@ -5948,7 +5952,12 @@ NTSTATUS WINAPI NtProtectVirtualMemory( HANDLE process, PVOID *addr_ptr, SIZE_T 
         call.virtual_protect.size = size;
         call.virtual_protect.prot = new_prot;
         status = server_queue_process_apc( process, &call, &result );
-        if (status != STATUS_SUCCESS) return status;
+        if (status != STATUS_SUCCESS)
+        {
+            WINE_MESSAGE( "VNU apc-queue fail proc %p addr %p size %lx new %x oldp %p status %08x\n",
+                          process, addr, size, new_prot, old_prot, status );
+            return status;
+        }
 
         if (result.virtual_protect.status == STATUS_SUCCESS)
         {
@@ -5956,7 +5965,13 @@ NTSTATUS WINAPI NtProtectVirtualMemory( HANDLE process, PVOID *addr_ptr, SIZE_T 
             *size_ptr = result.virtual_protect.size;
             *old_prot = result.virtual_protect.prot;
         }
-        else *old_prot = PAGE_NOACCESS;
+        else
+        {
+            *old_prot = PAGE_NOACCESS;
+            if (result.virtual_protect.status && size <= 0x1000)
+                WINE_MESSAGE( "VNU apc-result proc %p addr %p size %lx new %x oldp %p status %08x\n",
+                              process, addr, size, new_prot, old_prot, result.virtual_protect.status );
+        }
         return result.virtual_protect.status;
     }
 
@@ -6017,6 +6032,9 @@ NTSTATUS WINAPI NtProtectVirtualMemory( HANDLE process, PVOID *addr_ptr, SIZE_T 
         *old_prot = old;
     }
     else *old_prot = PAGE_NOACCESS;
+    if (status && size <= 0x1000)
+        WINE_MESSAGE( "VNU fail proc %p addr %p size %lx new %x oldp %p status %08x view %p viewprot %x vprot %x\n",
+                      process, addr, size, new_prot, old_prot, status, view, view ? view->protect : 0, vprot );
     return status;
 }
 

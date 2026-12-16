@@ -626,8 +626,9 @@ BOOL WINAPI DECLSPEC_HOTPATCH VirtualProtectEx( HANDLE process, void *addr, SIZE
         WINE_MESSAGE( "VP #%d addr %p size %x new %x old %x ok %d status %08x\n", vp_c, vp_addr,
                       (DWORD)vp_size, new_prot, old_prot ? *old_prot : 0, vp_ok, (DWORD)vp_status );
     else if (!vp_ok && InterlockedIncrement( &vpf_n ) <= 200)
-        WINE_MESSAGE( "VPF #%d addr %p size %x new %x old %x status %08x\n", vpf_n, vp_addr,
-                      (DWORD)vp_size, new_prot, old_prot ? *old_prot : 0, (DWORD)vp_status );
+        WINE_MESSAGE( "VPF #%d addr %p size %x new %x old %x oldp %p ret %p status %08x\n", vpf_n, vp_addr,
+                      (DWORD)vp_size, new_prot, old_prot ? *old_prot : 0, old_prot,
+                      __builtin_return_address( 0 ), (DWORD)vp_status );
     return vp_ok;
 }
 

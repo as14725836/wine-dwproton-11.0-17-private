@@ -452,6 +452,7 @@ LPVOID WINAPI DECLSPEC_HOTPATCH VirtualAlloc( void *addr, SIZE_T size, DWORD typ
 {
     static LONG va_n;
     LONG va_c = InterlockedIncrement( &va_n );
+    LPVOID ret;
     if (va_c <= 40 || (va_c % 500) == 0)
     {
         DWORD va_sp;
@@ -460,7 +461,11 @@ LPVOID WINAPI DECLSPEC_HOTPATCH VirtualAlloc( void *addr, SIZE_T size, DWORD typ
                       va_c, va_sp, __builtin_return_address( 0 ), *(DWORD *)VirtualAlloc,
                       addr, (DWORD)size, type, protect );
     }
-    return VirtualAllocEx( GetCurrentProcess(), addr, size, type, protect );
+    ret = VirtualAllocEx( GetCurrentProcess(), addr, size, type, protect );
+    if (ret && (UINT_PTR)ret < 0x10000000)
+        WINE_MESSAGE( "VA low #%d ret %p size %x type %x prot %x entry %08x\n",
+                      va_c, ret, (DWORD)size, type, protect, *(DWORD *)VirtualAlloc );
+    return ret;
 }
 
 
@@ -604,17 +609,25 @@ BOOL WINAPI DECLSPEC_HOTPATCH VirtualProtectEx( HANDLE process, void *addr, SIZE
                                                 DWORD new_prot, DWORD *old_prot )
 {
     static LONG vp_n;
+    static LONG vpf_n;
     DWORD prot;
     BOOL vp_ok;
+    NTSTATUS vp_status;
+    LONG vp_c;
     void *vp_addr = addr;
     SIZE_T vp_size = size;
 
     /* Win9x allows passing NULL as old_prot while this fails on NT */
     if (!old_prot && (GetVersion() & 0x80000000)) old_prot = &prot;
-    vp_ok = set_ntstatus( NtProtectVirtualMemory( process, &addr, &size, new_prot, old_prot ));
-    if (vp_size <= 0x1000 && InterlockedIncrement( &vp_n ) <= 60)
-        WINE_MESSAGE( "VP #%d addr %p size %x new %x old %x ok %d\n", vp_n, vp_addr, (DWORD)vp_size,
-                      new_prot, old_prot ? *old_prot : 0, vp_ok );
+    vp_status = NtProtectVirtualMemory( process, &addr, &size, new_prot, old_prot );
+    vp_ok = set_ntstatus( vp_status );
+    vp_c = InterlockedIncrement( &vp_n );
+    if (vp_size <= 0x1000 && vp_c <= 60)
+        WINE_MESSAGE( "VP #%d addr %p size %x new %x old %x ok %d status %08x\n", vp_c, vp_addr,
+                      (DWORD)vp_size, new_prot, old_prot ? *old_prot : 0, vp_ok, (DWORD)vp_status );
+    else if (!vp_ok && InterlockedIncrement( &vpf_n ) <= 200)
+        WINE_MESSAGE( "VPF #%d addr %p size %x new %x old %x status %08x\n", vpf_n, vp_addr,
+                      (DWORD)vp_size, new_prot, old_prot ? *old_prot : 0, (DWORD)vp_status );
     return vp_ok;
 }
 

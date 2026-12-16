@@ -1500,6 +1500,91 @@ static BOOL wow64_priv_instruction_repeated( DWORD tid, DWORD eip )
 }
 
 static void wow64_dump_code( ULONG_PTR addr );
+static BYTE wow64_stack_buf[0x4000];
+
+/**********************************************************************
+ *           wow64_analyze_stack
+ *
+ * Diagnostic helper: look for the repeating frame layout of a deep
+ * recursion near the guest stack pointer and dump one frame.
+ */
+static void wow64_analyze_stack( ULONG_PTR sp )
+{
+    SIZE_T got = 0;
+    UINT p, k, i;
+
+    if (NtReadVirtualMemory( GetCurrentProcess(), (void *)sp, wow64_stack_buf, sizeof(wow64_stack_buf), &got ) ||
+        got < 0x800)
+    {
+        ERR( "wow64: cannot read guest stack at %08x\n", (unsigned int)sp );
+        return;
+    }
+    for (p = 4; p <= 0x400; p += 4)
+    {
+        UINT m = 0, n = 0;
+        for (k = 0; k + 4 + p <= (UINT)got; k += 4)
+        {
+            n++;
+            if (*(const DWORD *)(wow64_stack_buf + k) == *(const DWORD *)(wow64_stack_buf + k + p)) m++;
+        }
+        if (n > 16 && m * 100 >= n * 60)
+        {
+            ERR( "wow64: frame period %u (match %u/%u)\n", p, m, n );
+            for (i = 0; i < p && i + 4 <= (UINT)got; i += 4)
+                ERR( "wow64:   frame[%02x] = %08x\n", i, *(const DWORD *)(wow64_stack_buf + i) );
+            break;
+        }
+    }
+    for (i = 0; i < 0x200 && i + 4 <= (UINT)got; i += 4)
+        ERR( "wow64:   stk[%04x] = %08x\n", i, *(const DWORD *)(wow64_stack_buf + i) );
+}
+
+/**********************************************************************
+ *           wow64_dump_stack_file
+ *
+ * Diagnostic helper: write the guest stack contents to a file for
+ * offline analysis.
+ */
+static void wow64_dump_stack_file( ULONG_PTR sp )
+{
+    static const WCHAR path_z[] = L"\\??\\Z:\\storage\\emulated\\0\\soikano_stack.bin";
+    static const WCHAR path_c[] = L"\\??\\C:\\soikano_stack.bin";
+    const WCHAR *paths[2] = { path_z, path_c };
+    UNICODE_STRING name;
+    OBJECT_ATTRIBUTES attr;
+    IO_STATUS_BLOCK io;
+    HANDLE handle = NULL;
+    ULONG_PTR addr, end;
+    NTSTATUS status = STATUS_UNSUCCESSFUL;
+    UINT u;
+
+    for (u = 0; u < 2 && !handle; u++)
+    {
+        RtlInitUnicodeString( &name, paths[u] );
+        InitializeObjectAttributes( &attr, &name, OBJ_CASE_INSENSITIVE, 0, NULL );
+        status = NtCreateFile( &handle, GENERIC_WRITE | SYNCHRONIZE, &attr, &io, NULL,
+                               FILE_ATTRIBUTE_NORMAL, FILE_SHARE_READ, FILE_OVERWRITE_IF,
+                               FILE_SYNCHRONOUS_IO_NONALERT, NULL, 0 );
+        if (status) handle = NULL;
+    }
+    if (!handle)
+    {
+        ERR( "wow64: cannot create stack dump file, status %08x\n", (unsigned int)status );
+        return;
+    }
+    addr = sp & ~(ULONG_PTR)0xfff;
+    end = addr + 0x100000;
+    while (addr < end)
+    {
+        SIZE_T got = 0;
+        if (!NtReadVirtualMemory( GetCurrentProcess(), (void *)addr, wow64_stack_buf, sizeof(wow64_stack_buf), &got ) && got)
+            NtWriteFile( handle, NULL, NULL, NULL, &io, wow64_stack_buf, got, NULL, NULL );
+        addr += sizeof(wow64_stack_buf);
+    }
+    NtClose( handle );
+    ERR( "wow64: dumped guest stack %08x-%08x to %s\n", (unsigned int)(sp & ~(ULONG_PTR)0xfff),
+         (unsigned int)end, u == 1 ? "Z:\\storage\\emulated\\0\\soikano_stack.bin" : "C:\\soikano_stack.bin" );
+}
 
 /**********************************************************************
  *           wow64_log_stack_overflow
@@ -1614,6 +1699,8 @@ static void wow64_log_stack_overflow(void)
             }
         }
     }
+    wow64_analyze_stack( sp );
+    wow64_dump_stack_file( sp );
     {
         UINT k;
         for (k = 0; k < nuniq; k++) wow64_dump_code( uniq[k] );

@@ -1519,7 +1519,7 @@ static void wow64_log_stack_overflow(void)
     addr = sp & ~(ULONG_PTR)0xfff;
     end = sp + 0x100000;
 
-    WARN( "wow64: stack overflow, guest eip %08x esp %08x ebp %08x\n", ctx.Eip, ctx.Esp, ctx.Ebp );
+    ERR( "wow64: stack overflow, guest eip %08x esp %08x ebp %08x\n", ctx.Eip, ctx.Esp, ctx.Ebp );
 
     while (addr < end)
     {
@@ -1545,13 +1545,13 @@ static void wow64_log_stack_overflow(void)
             total++;
             if (shown < 80)
             {
-                WARN( "wow64:   stack[%08x] = %08x\n", (unsigned int)(i - sp), v );
+                ERR( "wow64:   stack[%08x] = %08x\n", (unsigned int)(i - sp), v );
                 shown++;
             }
         }
         addr = next;
     }
-    WARN( "wow64: stack scan found %u code pointers\n", total );
+    ERR( "wow64: stack scan found %u code pointers\n", total );
 }
 
 

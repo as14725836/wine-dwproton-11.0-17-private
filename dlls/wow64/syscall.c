@@ -1500,11 +1500,71 @@ static BOOL wow64_priv_instruction_repeated( DWORD tid, DWORD eip )
 }
 
 /**********************************************************************
+ *           wow64_log_stack_overflow
+ *
+ * Diagnostic helper: dump guest code pointers found on the 32-bit stack
+ * when a stack overflow is delivered to the guest.
+ */
+static void wow64_log_stack_overflow(void)
+{
+    I386_CONTEXT ctx = { 0 };
+    MEMORY_BASIC_INFORMATION info;
+    ULONG_PTR sp, addr, end;
+    UINT shown = 0, total = 0;
+
+    ctx.ContextFlags = CONTEXT_I386_ALL;
+    if (pBTCpuGetContext( GetCurrentThread(), GetCurrentProcess(), NULL, &ctx )) return;
+
+    sp = ctx.Esp;
+    addr = sp & ~(ULONG_PTR)0xfff;
+    end = sp + 0x100000;
+
+    WARN( "wow64: stack overflow, guest eip %08x esp %08x ebp %08x\n", ctx.Eip, ctx.Esp, ctx.Ebp );
+
+    while (addr < end)
+    {
+        ULONG_PTR start, stop, next, i;
+
+        if (NtQueryVirtualMemory( GetCurrentProcess(), (void *)addr, MemoryBasicInformation,
+                                  &info, sizeof(info), NULL ))
+            break;
+        next = (ULONG_PTR)info.BaseAddress + info.RegionSize;
+        if (next <= addr) break;
+        if (info.State != MEM_COMMIT || (info.Protect & (PAGE_NOACCESS | PAGE_GUARD)))
+        {
+            addr = next;
+            continue;
+        }
+        start = addr > sp ? addr : sp;
+        stop = next > end ? end : next;
+        for (i = start; i + sizeof(DWORD) <= stop; i += sizeof(DWORD))
+        {
+            DWORD v = *(const DWORD *)(void *)i;
+
+            if (v < 0x400000 || v >= 0x7f000000) continue;
+            total++;
+            if (shown < 80)
+            {
+                WARN( "wow64:   stack[%08x] = %08x\n", (unsigned int)(i - sp), v );
+                shown++;
+            }
+        }
+        addr = next;
+    }
+    WARN( "wow64: stack scan found %u code pointers\n", total );
+}
+
+
+/**********************************************************************
  *           Wow64PassExceptionToGuest  (wow64.@)
  */
 void WINAPI Wow64PassExceptionToGuest( EXCEPTION_POINTERS *ptrs )
 {
     EXCEPTION_RECORD32 rec32;
+
+    if (ptrs->ExceptionRecord->ExceptionCode == EXCEPTION_STACK_OVERFLOW &&
+        current_machine == IMAGE_FILE_MACHINE_I386)
+        wow64_log_stack_overflow();
 
     if (ptrs->ExceptionRecord->ExceptionCode == EXCEPTION_PRIV_INSTRUCTION &&
         current_machine == IMAGE_FILE_MACHINE_I386)

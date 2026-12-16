@@ -1508,6 +1508,72 @@ static BYTE wow64_stack_buf[0x4000];
  * Diagnostic helper: look for the repeating frame layout of a deep
  * recursion near the guest stack pointer and dump one frame.
  */
+static void wow64_dump_code_wide( ULONG_PTR addr )
+{
+    BYTE buf[0x180];
+    SIZE_T got = 0;
+    UINT i, base;
+
+    if (addr < 0x10000) return;
+    base = (UINT)addr - 0x60;
+    if (NtReadVirtualMemory( GetCurrentProcess(), (void *)base, buf, sizeof(buf), &got ) || got != sizeof(buf))
+        return;
+    {   UINT z, nz = 0;
+        for (z = 0x60; z < 0x90; z++) if (buf[z]) nz++;
+        if (!nz) return;
+    }
+    ERR( "wow64: wide code around %08x:\n", (unsigned int)addr );
+    for (i = 0; i < sizeof(buf); i += 16)
+        ERR( "wow64:   %08x: %02x %02x %02x %02x %02x %02x %02x %02x  %02x %02x %02x %02x %02x %02x %02x %02x\n",
+             base + i, buf[i], buf[i+1], buf[i+2], buf[i+3], buf[i+4], buf[i+5], buf[i+6], buf[i+7],
+             buf[i+8], buf[i+9], buf[i+10], buf[i+11], buf[i+12], buf[i+13], buf[i+14], buf[i+15] );
+}
+/**********************************************************************
+ *           wow64_dump_region_file
+ *
+ * Diagnostic helper: dump a memory region to a file on the D: drive
+ * (the game directory, visible from the host) with C: fallback.
+ */
+static void wow64_dump_region_file( ULONG_PTR base, UINT size, const WCHAR *tail )
+{
+    static const WCHAR pref_d[] = L"\\??\\D:\\";
+    static const WCHAR pref_c[] = L"\\??\\C:\\";
+    const WCHAR *prefs[2] = { pref_d, pref_c };
+    WCHAR path[64];
+    UNICODE_STRING name;
+    OBJECT_ATTRIBUTES attr;
+    IO_STATUS_BLOCK io;
+    HANDLE handle = NULL;
+    NTSTATUS status = STATUS_UNSUCCESSFUL;
+    UINT u, off, i;
+
+    for (u = 0; u < 2 && !handle; u++)
+    {
+        for (i = 0; prefs[u][i] && i < 40; i++) path[i] = prefs[u][i];
+        for (off = 0; tail[off] && i < 63; off++, i++) path[i] = tail[off];
+        path[i] = 0;
+        RtlInitUnicodeString( &name, path );
+        InitializeObjectAttributes( &attr, &name, OBJ_CASE_INSENSITIVE, 0, NULL );
+        status = NtCreateFile( &handle, GENERIC_WRITE | SYNCHRONIZE, &attr, &io, NULL,
+                               FILE_ATTRIBUTE_NORMAL, FILE_SHARE_READ, FILE_OVERWRITE_IF,
+                               FILE_SYNCHRONOUS_IO_NONALERT, NULL, 0 );
+        if (status) handle = NULL;
+    }
+    if (!handle)
+    {
+        ERR( "wow64: cannot create region dump file, status %08x\n", (unsigned int)status );
+        return;
+    }
+    for (off = 0; off < size; off += sizeof(wow64_stack_buf))
+    {
+        SIZE_T got = 0, chunk = size - off;
+        if (chunk > sizeof(wow64_stack_buf)) chunk = sizeof(wow64_stack_buf);
+        if (NtReadVirtualMemory( GetCurrentProcess(), (void *)(base + off), wow64_stack_buf, chunk, &got ) || !got) break;
+        NtWriteFile( handle, NULL, NULL, NULL, &io, wow64_stack_buf, got, NULL, NULL );
+    }
+    NtClose( handle );
+    ERR( "wow64: dumped region %08x size %08x (drive %c)\n", (unsigned int)base, size, u == 1 ? 'D' : 'C' );
+}
 static void wow64_analyze_stack( ULONG_PTR sp )
 {
     SIZE_T got = 0;
@@ -1531,10 +1597,16 @@ static void wow64_analyze_stack( ULONG_PTR sp )
         {
             ERR( "wow64: frame period %u (match %u/%u)\n", p, m, n );
             for (i = 0; i < p && i + 4 <= (UINT)got; i += 4)
-                ERR( "wow64:   frame[%02x] = %08x\n", i, *(const DWORD *)(wow64_stack_buf + i) );
+            {
+                DWORD dw = *(const DWORD *)(wow64_stack_buf + i);
+                ERR( "wow64:   frame[%02x] = %08x\n", i, dw );
+                if (dw >= 0x10000 && dw < 0xf0000000) wow64_dump_code_wide( dw );
+            }
             break;
         }
     }
+    wow64_dump_region_file( 0x7b670000, 0x20000, L"kdays_mem.bin" );
+    wow64_dump_region_file( 0x847000, 0x8000, L"mmap_mod.bin" );
     for (i = 0; i < 0x200 && i + 4 <= (UINT)got; i += 4)
         ERR( "wow64:   stk[%04x] = %08x\n", i, *(const DWORD *)(wow64_stack_buf + i) );
 }
@@ -1547,9 +1619,9 @@ static void wow64_analyze_stack( ULONG_PTR sp )
  */
 static void wow64_dump_stack_file( ULONG_PTR sp )
 {
-    static const WCHAR path_z[] = L"\\??\\Z:\\storage\\emulated\\0\\soikano_stack.bin";
+    static const WCHAR path_d[] = L"\\??\\D:\\soikano_stack.bin";
     static const WCHAR path_c[] = L"\\??\\C:\\soikano_stack.bin";
-    const WCHAR *paths[2] = { path_z, path_c };
+    const WCHAR *paths[2] = { path_d, path_c };
     UNICODE_STRING name;
     OBJECT_ATTRIBUTES attr;
     IO_STATUS_BLOCK io;
@@ -1583,7 +1655,7 @@ static void wow64_dump_stack_file( ULONG_PTR sp )
     }
     NtClose( handle );
     ERR( "wow64: dumped guest stack %08x-%08x to %s\n", (unsigned int)(sp & ~(ULONG_PTR)0xfff),
-         (unsigned int)end, u == 1 ? "Z:\\storage\\emulated\\0\\soikano_stack.bin" : "C:\\soikano_stack.bin" );
+         (unsigned int)end, u == 1 ? "D:\\soikano_stack.bin" : "C:\\soikano_stack.bin" );
 }
 
 /**********************************************************************

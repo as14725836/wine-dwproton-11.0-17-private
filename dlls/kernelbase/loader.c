@@ -314,15 +314,16 @@ DWORD WINAPI DECLSPEC_HOTPATCH GetModuleFileNameW( HMODULE module, LPWSTR filena
             static const char hex[] = "0123456789abcdef";
             const BYTE *p = (const BYTE *)(ret - 0x20);
             char buf[0x50 * 3 + 1];
-            unsigned int i;
+            unsigned int i, n = 0x50;
 
-            for (i = 0; i < 0x50; i++)
+            if ((ret & 0xfff) > 0xf80) n = 0x20;  /* don't read past the page */
+            for (i = 0; i < n; i++)
             {
                 buf[i * 3] = hex[p[i] >> 4];
                 buf[i * 3 + 1] = hex[p[i] & 0xf];
                 buf[i * 3 + 2] = ' ';
             }
-            buf[0x50 * 3] = 0;
+            buf[n * 3] = 0;
             WARN( "GetModuleFileNameW caller %p: %s\n", (void *)ret, buf );
         }
     }

@@ -295,6 +295,8 @@ DWORD WINAPI DECLSPEC_HOTPATCH GetModuleFileNameA( HMODULE module, LPSTR filenam
 }
 
 
+USHORT WINAPI RtlCaptureStackBackTrace( ULONG skip, ULONG count, void **buffer, ULONG *hash );
+
 /***********************************************************************
  *	GetModuleFileNameW   (kernelbase.@)
  */
@@ -308,7 +310,17 @@ DWORD WINAPI DECLSPEC_HOTPATCH GetModuleFileNameW( HMODULE module, LPWSTR filena
     {
         static UINT_PTR last_ret;
         static LONG dbg_count;
+        static LONG call_count;
         UINT_PTR ret = (UINT_PTR)__builtin_return_address( 0 );
+        LONG calls = InterlockedIncrement( &call_count );
+
+        if (calls == 300 || calls == 3000)
+        {
+            void *frames[48];
+            USHORT i, n = RtlCaptureStackBackTrace( 0, 48, frames, NULL );
+
+            for (i = 0; i < n; i++) WARN( "GetModuleFileNameW bt[%u] %p\n", i, frames[i] );
+        }
 
         if (ret < 0x80000000 && ret != last_ret && InterlockedIncrement( &dbg_count ) < 60)
         {

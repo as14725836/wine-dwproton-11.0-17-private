@@ -1561,6 +1561,51 @@ static void wow64_log_stack_overflow(void)
         addr = next;
     }
     ERR( "wow64: stack scan found %u code pointers\n", total );
+    /* locate the base of the stack region that contains sp, then dump the top
+       of the 32-bit stack so the first frames of the deep call chain can be found */
+    {
+        ULONG_PTR stack_top = 0, i;
+        if (!NtQueryVirtualMemory( GetCurrentProcess(), (void *)sp, MemoryBasicInformation,
+                                   &info, sizeof(info), NULL ) && info.State == MEM_COMMIT)
+        {
+            /* grow to the end of the enclosing stack region */
+            stack_top = (ULONG_PTR)info.BaseAddress + info.RegionSize;
+            for (;;)
+            {
+                MEMORY_BASIC_INFORMATION next_info;
+                if (NtQueryVirtualMemory( GetCurrentProcess(), (void *)stack_top, MemoryBasicInformation,
+                                          &next_info, sizeof(next_info), NULL ))
+                    break;
+                if (next_info.State != MEM_COMMIT || (next_info.Protect & (PAGE_NOACCESS | PAGE_GUARD)))
+                    break;
+                if ((ULONG_PTR)next_info.BaseAddress + next_info.RegionSize > stack_top + 0x200000)
+                    break;
+                if ((ULONG_PTR)next_info.BaseAddress != stack_top) break;
+                stack_top += next_info.RegionSize;
+            }
+        }
+        ERR( "wow64: stack region top %08x (esp %08x)\n", (unsigned int)stack_top, (unsigned int)sp );
+        if (stack_top > sp && stack_top - sp <= 0x200000)
+        {
+            for (i = stack_top > 0x800 ? stack_top - 0x800 : 0; i + 4 <= stack_top; i += 4)
+                ERR( "wow64: top[%08x] = %08x\n", (unsigned int)i, *(const DWORD *)(void *)i );
+        }
+        /* walk the ebp chain to see the function boundaries near the overflow */
+        {
+            DWORD p = ctx.Ebp;
+            UINT k;
+            for (k = 0; k < 32; k++)
+            {
+                DWORD next = 0, ret = 0;
+                if (p < 0x10000 || (p & 3)) break;
+                if (NtReadVirtualMemory( GetCurrentProcess(), (void *)p, &next, sizeof(DWORD), NULL )) break;
+                if (NtReadVirtualMemory( GetCurrentProcess(), (void *)(p + 4), &ret, sizeof(DWORD), NULL )) break;
+                ERR( "wow64: ebp chain [%u] ebp %08x ret %08x\n", k, (unsigned int)p, ret );
+                if (next <= p) break;
+                p = next;
+            }
+        }
+    }
     {
         UINT k;
         for (k = 0; k < nuniq; k++) wow64_dump_code( uniq[k] );

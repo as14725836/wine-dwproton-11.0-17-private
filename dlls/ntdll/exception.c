@@ -251,6 +251,55 @@ NTSTATUS WINAPI dispatch_exception( EXCEPTION_RECORD *rec, CONTEXT *context )
             }
         }
     }
+#ifdef __i386__
+        {
+            MEMORY_BASIC_INFORMATION mbi;
+            SIZE_T len = 0;
+
+            if ((ULONG_PTR)rec->ExceptionAddress < 0x10000000 &&
+                !NtQueryVirtualMemory( NtCurrentProcess(), rec->ExceptionAddress, MemoryBasicInformation,
+                                       &mbi, sizeof(mbi), &len ) && mbi.Type == MEM_PRIVATE)
+            {
+                static const char hexd[] = "0123456789abcdef";
+                char line[16 * 3 + 1];
+                unsigned char buf[16];
+                const char *pbase = (const char *)((ULONG_PTR)rec->ExceptionAddress & ~(ULONG_PTR)0xfff);
+                SIZE_T off, k;
+
+                for (off = 0; off < 0x1000; off += 16)
+                {
+                    SIZE_T got = 0;
+                    if (NtReadVirtualMemory( NtCurrentProcess(), pbase + off, buf, 16, &got ) || got != 16) continue;
+                    for (k = 0; k < 16; k++)
+                    {
+                        line[3 * k] = hexd[buf[k] >> 4];
+                        line[3 * k + 1] = hexd[buf[k] & 15];
+                        line[3 * k + 2] = ' ';
+                    }
+                    line[3 * 16 - 1] = 0;
+                    WINE_BACKTRACE_LOG( "--- page %p: %s\n", pbase + off, line );
+                }
+                {
+                    DWORD stk[32];
+                    char sbuf[32 * 9 + 1];
+                    SIZE_T sgot = 0, n, j;
+
+                    if (!NtReadVirtualMemory( NtCurrentProcess(), (void *)context->Esp, stk, sizeof(stk), &sgot ) && sgot >= 16)
+                    {
+                        n = sgot / 4;
+                        for (j = 0; j < n && j < 32; j++)
+                        {
+                            unsigned v = stk[j];
+                            for (k = 0; k < 8; k++) sbuf[9 * j + k] = hexd[(v >> (28 - 4 * k)) & 15];
+                            sbuf[9 * j + 8] = ' ';
+                        }
+                        sbuf[9 * j - 1] = 0;
+                        WINE_BACKTRACE_LOG( "--- stack %p: %s\n", (void *)context->Esp, sbuf );
+                    }
+                }
+            }
+        }
+#endif
 
     switch (rec->ExceptionCode)
     {

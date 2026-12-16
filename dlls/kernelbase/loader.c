@@ -306,16 +306,19 @@ DWORD WINAPI DECLSPEC_HOTPATCH GetModuleFileNameW( HMODULE module, LPWSTR filena
     NTSTATUS status;
 
     {
+        static UINT_PTR last_ret;
         static LONG dbg_count;
         UINT_PTR ret = (UINT_PTR)__builtin_return_address( 0 );
 
-        if (ret < 0x70000000 && InterlockedIncrement( &dbg_count ) < 80)
+        if (ret < 0x80000000 && ret != last_ret && InterlockedIncrement( &dbg_count ) < 60)
         {
             static const char hex[] = "0123456789abcdef";
             const BYTE *p = (const BYTE *)(ret - 0x20);
             char buf[0x50 * 3 + 1];
             unsigned int i, n = 0x50;
+            void *mod = NULL;
 
+            last_ret = ret;
             if ((ret & 0xfff) > 0xf80) n = 0x20;  /* don't read past the page */
             for (i = 0; i < n; i++)
             {
@@ -324,7 +327,8 @@ DWORD WINAPI DECLSPEC_HOTPATCH GetModuleFileNameW( HMODULE module, LPWSTR filena
                 buf[i * 3 + 2] = ' ';
             }
             buf[n * 3] = 0;
-            WARN( "GetModuleFileNameW caller %p: %s\n", (void *)ret, buf );
+            RtlPcToFileHeader( (void *)ret, &mod );
+            WARN( "GetModuleFileNameW caller %p mod %p: %s\n", (void *)ret, mod, buf );
         }
     }
 

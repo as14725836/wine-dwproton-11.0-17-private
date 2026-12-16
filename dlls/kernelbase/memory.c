@@ -627,6 +627,19 @@ SIZE_T WINAPI DECLSPEC_HOTPATCH VirtualQueryEx( HANDLE process, LPCVOID addr,
 {
     SIZE_T ret;
     static LONG vq_count, vq_logged;
+    {
+        static DWORD last_sp;
+        DWORD sp;
+        __asm__ volatile("movl %%esp,%0" : "=r" (sp));
+        static UINT_PTR last_vq_ret;
+        UINT_PTR vq_ret = (UINT_PTR)__builtin_return_address( 0 );
+        if (sp != last_sp || vq_ret != last_vq_ret)
+        {
+            last_sp = sp;
+            last_vq_ret = vq_ret;
+            WINE_MESSAGE( "VQ esp %08x ret %p addr %p\n", sp, (void *)vq_ret, addr );
+        }
+    }
 
     if (!set_ntstatus( NtQueryVirtualMemory( process, addr, MemoryBasicInformation, info, len, &ret )))
     {

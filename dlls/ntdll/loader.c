@@ -4047,6 +4047,16 @@ NTSTATUS WINAPI LdrGetDllFullName( HMODULE module, UNICODE_STRING *name )
     WINE_MODREF *wm;
     NTSTATUS status;
     TRACE( "module %p, name %p.\n", module, name );
+    {
+        static DWORD last_sp;
+        DWORD sp;
+        __asm__ volatile("movl %%esp,%0" : "=r" (sp));
+        if (sp != last_sp)
+        {
+            last_sp = sp;
+            WARN( "LdrGetDllFullName esp %08x module %p\n", sp, module );
+        }
+    }
     if (!module) module = NtCurrentTeb()->Peb->ImageBaseAddress;
     RtlEnterCriticalSection( &loader_section );
     wm = get_modref( module );
@@ -4115,6 +4125,16 @@ NTSTATUS WINAPI LdrGetDllHandleEx( ULONG flags, LPCWSTR load_path, ULONG *dll_ch
 
     TRACE( "flags %#lx, load_path %p, dll_characteristics %p, name %p, base %p.\n",
             flags, load_path, dll_characteristics, name, base );
+    {
+        static DWORD last_sp;
+        DWORD sp;
+        __asm__ volatile("movl %%esp,%0" : "=r" (sp));
+        if (sp != last_sp)
+        {
+            last_sp = sp;
+            WARN( "LdrGetDllHandleEx esp %08x flags %x name %p\n", sp, flags, name );
+        }
+    }
 
     if (flags & ~valid_flags) return STATUS_INVALID_PARAMETER;
 

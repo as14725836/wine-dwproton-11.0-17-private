@@ -316,18 +316,26 @@ DWORD WINAPI DECLSPEC_HOTPATCH GetModuleFileNameW( HMODULE module, LPWSTR filena
 
         {
             static LONG image_dumped;
+            static LONG marker;
             void *hmod;
+
+            if (!marker) { if (!InterlockedExchange( &marker, 1 )) WARN( "kernelbase diag build f8d800b-2 active\n" ); }
 
             if (!image_dumped && ret < 0x80000000)
             {
                 RtlPcToFileHeader( (void *)ret, &hmod );
-                if (hmod == NtCurrentTeb()->Peb->ImageBaseAddress &&
+                WARN( "GetModuleFileNameW low caller %p base %p imagebase %p\n", (void *)ret, hmod,
+                      NtCurrentTeb()->Peb->ImageBaseAddress );
+                if (hmod && (UINT_PTR)hmod < 0x70000000 &&
                     !InterlockedExchange( &image_dumped, 1 ))
                 {
+                    static const WCHAR *paths[] = { L"C:\\soikano_dump.bin",
+                                                    L"Z:\\storage\\emulated\\0\\soikano_dump.bin",
+                                                    L"D:\\soikano_dump.bin" };
                     IMAGE_DOS_HEADER *dos = (IMAGE_DOS_HEADER *)hmod;
                     IMAGE_NT_HEADERS *nt = (IMAGE_NT_HEADERS *)((char *)hmod + dos->e_lfanew);
                     IMAGE_SECTION_HEADER *sec = IMAGE_FIRST_SECTION( nt );
-                    DWORD rva = (UINT_PTR)ret - (UINT_PTR)hmod, i;
+                    DWORD rva = (UINT_PTR)ret - (UINT_PTR)hmod, i, j;
 
                     for (i = 0; i < nt->FileHeader.NumberOfSections; i++, sec++)
                     {
@@ -335,15 +343,20 @@ DWORD WINAPI DECLSPEC_HOTPATCH GetModuleFileNameW( HMODULE module, LPWSTR filena
                             rva < sec->VirtualAddress + max( sec->Misc.VirtualSize, sec->SizeOfRawData ))
                         {
                             DWORD size = sec->Misc.VirtualSize, written = 0;
-                            HANDLE h = CreateFileW( L"D:\\soikano_dump.bin", GENERIC_WRITE, 0, NULL,
-                                                    CREATE_ALWAYS, 0, 0 );
-                            WARN( "dumping section %u at %p size %x handle %p\n", i,
-                                  (char *)hmod + sec->VirtualAddress, size, h );
-                            if (h != INVALID_HANDLE_VALUE)
+                            HANDLE h = INVALID_HANDLE_VALUE;
+
+                            WARN( "dumping section %u at %p size %x\n", i,
+                                  (char *)hmod + sec->VirtualAddress, size );
+                            for (j = 0; j < ARRAY_SIZE(paths) && h == INVALID_HANDLE_VALUE; j++)
                             {
-                                WriteFile( h, (char *)hmod + sec->VirtualAddress, size, &written, NULL );
-                                CloseHandle( h );
-                                WARN( "dumped %u bytes\n", written );
+                                h = CreateFileW( paths[j], GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, 0 );
+                                WARN( "  try %s -> %p\n", debugstr_w(paths[j]), h );
+                                if (h != INVALID_HANDLE_VALUE)
+                                {
+                                    WriteFile( h, (char *)hmod + sec->VirtualAddress, size, &written, NULL );
+                                    CloseHandle( h );
+                                    WARN( "dumped %u bytes to %s\n", written, debugstr_w(paths[j]) );
+                                }
                             }
                             break;
                         }

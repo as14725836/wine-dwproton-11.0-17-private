@@ -309,7 +309,7 @@ DWORD WINAPI DECLSPEC_HOTPATCH GetModuleFileNameW( HMODULE module, LPWSTR filena
         static LONG dbg_count;
         UINT_PTR ret = (UINT_PTR)__builtin_return_address( 0 );
 
-        if (InterlockedIncrement( &dbg_count ) < 60 && ret > 0x400000 && ret < 0x70000000)
+        if (ret < 0x70000000 && InterlockedIncrement( &dbg_count ) < 80)
         {
             static const char hex[] = "0123456789abcdef";
             const BYTE *p = (const BYTE *)(ret - 0x20);

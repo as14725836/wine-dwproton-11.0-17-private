@@ -142,6 +142,27 @@ NTSTATUS call_seh_handlers( EXCEPTION_RECORD *rec, CONTEXT *context )
         }
 
         /* Call handler */
+        {
+            unsigned char hb[24];
+            char hstr[24 * 3 + 1];
+            SIZE_T hgot = 0, hi;
+            static const char hhex[] = "0123456789abcdef";
+            WINE_BACKTRACE_LOG( "--- frame %p prev %p handler %p code %lx addr %p info %p %p\n",
+                                frame, frame->Prev, frame->Handler, rec->ExceptionCode,
+                                rec->ExceptionAddress, (void *)rec->ExceptionInformation[0],
+                                (void *)rec->ExceptionInformation[1] );
+            if (!NtReadVirtualMemory( NtCurrentProcess(), (void *)frame->Handler, hb, sizeof(hb), &hgot ) && hgot)
+            {
+                for (hi = 0; hi < hgot; hi++)
+                {
+                    hstr[3 * hi] = hhex[hb[hi] >> 4];
+                    hstr[3 * hi + 1] = hhex[hb[hi] & 15];
+                    hstr[3 * hi + 2] = ' ';
+                }
+                hstr[3 * hgot - 1] = 0;
+                WINE_BACKTRACE_LOG( "--- handler-code: %s\n", hstr );
+            }
+        }
         TRACE( "calling handler at %p code=%lx flags=%lx\n",
                frame->Handler, rec->ExceptionCode, rec->ExceptionFlags );
         res = EXC_CallHandler( rec, frame, context, &dispatch, frame->Handler, raise_handler );

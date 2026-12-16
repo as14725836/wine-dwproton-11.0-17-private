@@ -384,6 +384,9 @@ DWORD WINAPI DECLSPEC_HOTPATCH GetModuleFileNameW( HMODULE module, LPWSTR filena
             }
         }
 
+        if (ret < 0x80000000) WARN( "GMFN ret %p sp %p calls %u\n", (void *)ret,
+                                   __builtin_frame_address( 0 ), calls );
+
         if (calls == 1 || calls == 900 || calls == 1800)
         {
             void *frames[48];

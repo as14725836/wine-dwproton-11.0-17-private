@@ -2793,6 +2793,7 @@ static void segv_handler( int signal, siginfo_t *siginfo, void *sigcontext )
         {
             unsigned int i, n = eip_ring_pos < EIP_RING_SIZE ? eip_ring_pos : EIP_RING_SIZE;
             eip_trace_on = 0;
+            context.c.EFlags &= ~0x100;
             fprintf( stderr, "STEPTRACE: %llu steps, last %u eips:\n", eip_trace_steps, n );
             for (i = 0; i < n; i++)
                 fprintf( stderr, "STEP %08lx\n", eip_ring[(eip_ring_pos - n + i) & (EIP_RING_SIZE - 1)] );
@@ -2816,13 +2817,16 @@ static void trap_handler( int signal, siginfo_t *siginfo, void *sigcontext )
 
     if (handle_syscall_trap( ucontext, siginfo )) return;
 
-    if (eip_trace_on && CS_sig(ucontext) != cs64_sel)
+    if (eip_trace_on)
     {
         if (eip_trace_steps < 20000000)
         {
-            eip_ring[eip_ring_pos & (EIP_RING_SIZE - 1)] = RIP_sig(ucontext);
-            eip_ring_pos++;
-            eip_trace_steps++;
+            if (CS_sig(ucontext) != cs64_sel)
+            {
+                eip_ring[eip_ring_pos & (EIP_RING_SIZE - 1)] = RIP_sig(ucontext);
+                eip_ring_pos++;
+                eip_trace_steps++;
+            }
             EFL_sig(ucontext) |= 0x100;
         }
         else eip_trace_on = 0;

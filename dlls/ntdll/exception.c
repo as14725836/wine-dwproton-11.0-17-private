@@ -366,6 +366,10 @@ NTSTATUS WINAPI dispatch_exception( EXCEPTION_RECORD *rec, CONTEXT *context )
         NtContinue( context, FALSE );
 
     if (status != STATUS_UNHANDLED_EXCEPTION) RtlRaiseStatus( status );
+#ifdef __i386__
+    WINE_BACKTRACE_LOG( "--- unhandled code %lx eip %p esp %p\n", rec->ExceptionCode,
+                        (void *)context->Eip, (void *)context->Esp );
+#endif
     return NtRaiseException( rec, context, FALSE );
 }
 

@@ -132,11 +132,31 @@ NTSTATUS call_seh_handlers( EXCEPTION_RECORD *rec, CONTEXT *context )
 
     frame = NtCurrentTeb()->Tib.ExceptionList;
     nested_frame = NULL;
+    {
+        EXCEPTION_REGISTRATION_RECORD *of = frame;
+        unsigned int oi;
+        WINE_BACKTRACE_LOG( "--- chain head %p limit %p base %p\n", frame,
+                            NtCurrentTeb()->Tib.StackLimit, NtCurrentTeb()->Tib.StackBase );
+        for (oi = 0; oi < 16 && (ULONG_PTR)of != ~0UL; oi++)
+        {
+            if (!is_valid_frame( (ULONG_PTR)of ))
+            {
+                WINE_BACKTRACE_LOG( "--- chain[%u] %p INVALID\n", oi, of );
+                break;
+            }
+            WINE_BACKTRACE_LOG( "--- chain[%u] %p prev %p handler %p\n",
+                                oi, of, of->Prev, of->Handler );
+            if (!of->Prev || of->Prev == of) break;
+            of = of->Prev;
+        }
+    }
     while (frame != (EXCEPTION_REGISTRATION_RECORD*)~0UL)
     {
         /* Check frame address */
         if (!is_valid_frame( (ULONG_PTR)frame ))
         {
+            WINE_BACKTRACE_LOG( "--- invalid frame %p limit %p base %p\n", frame,
+                                NtCurrentTeb()->Tib.StackLimit, NtCurrentTeb()->Tib.StackBase );
             rec->ExceptionFlags |= EXCEPTION_STACK_INVALID;
             break;
         }

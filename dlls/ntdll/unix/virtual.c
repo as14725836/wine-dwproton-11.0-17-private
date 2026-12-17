@@ -5678,7 +5678,17 @@ NTSTATUS WINAPI NtAllocateVirtualMemory( HANDLE process, PVOID *ret, ULONG_PTR z
     else
         limit = 0;
 
-    return allocate_virtual_memory( ret, size_ptr, type, protect, 0, limit, 0, 0 );
+    {
+        PVOID req_base = *ret;
+        SIZE_T req_size = *size_ptr;
+        NTSTATUS status = allocate_virtual_memory( ret, size_ptr, type, protect, 0, limit, 0, 0 );
+        if (((ULONG_PTR)req_base >= 0x07000000 && (ULONG_PTR)req_base < 0x08000000) ||
+            ((ULONG_PTR)*ret >= 0x07000000 && (ULONG_PTR)*ret < 0x08000000))
+            WINE_BACKTRACE_LOG( "--- AllocVM req %p/%lx -> %p/%lx type %x prot %x status %x\n",
+                                req_base, (unsigned long)req_size, *ret, (unsigned long)*size_ptr,
+                                type, protect, status );
+        return status;
+    }
 }
 
 
@@ -5835,6 +5845,7 @@ NTSTATUS WINAPI NtFreeVirtualMemory( HANDLE process, PVOID *addr_ptr, SIZE_T *si
     SIZE_T size = *size_ptr;
 
     TRACE("%p %p %08lx %x\n", process, addr, size, type );
+    if ((ULONG_PTR)addr >= 0x07000000 && (ULONG_PTR)addr < 0x08000000) WINE_BACKTRACE_LOG( "--- FreeVM addr %p size %lx type %x\n", addr, (unsigned long)size, type );
 
     if (process != NtCurrentProcess())
     {
@@ -5932,6 +5943,7 @@ NTSTATUS WINAPI NtProtectVirtualMemory( HANDLE process, PVOID *addr_ptr, SIZE_T 
     DWORD old;
 
     TRACE("%p %p %08lx %08x\n", process, addr, size, new_prot );
+    if ((ULONG_PTR)addr >= 0x07000000 && (ULONG_PTR)addr < 0x08000000) WINE_BACKTRACE_LOG( "--- ProtectVM addr %p size %lx new %x\n", addr, (unsigned long)size, new_prot );
 
     vprot = 0;
     if (!old_prot)
@@ -7330,6 +7342,10 @@ NTSTATUS WINAPI NtReadVirtualMemory( HANDLE process, const void *addr, void *buf
         SERVER_END_REQ;
     }
     if (bytes_read) *bytes_read = size;
+    {
+        static int vm_seen;
+        if ((ULONG_PTR)addr >= 0x07000000 && (ULONG_PTR)addr < 0x08000000 && vm_seen++ < 60) WINE_BACKTRACE_LOG( "--- ReadVM addr %p size %lx status %x\n", addr, (unsigned long)size, status );
+    }
     return status;
 }
 

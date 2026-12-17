@@ -4758,6 +4758,17 @@ NTSTATUS WINAPI NtQuerySystemInformationEx( SYSTEM_INFORMATION_CLASS class,
         FIXME( "(0x%08x,%p,%u,%p,%u,%p) stub\n", class, query, query_len, info, size, ret_size );
         break;
     }
+    if (class == SystemSupportedProcessorArchitectures)
+    {
+        ULONG d0 = 0, d1 = 0, d2 = 0, d3 = 0, d4 = 0, d5 = 0;
+        if (ret == STATUS_SUCCESS && info && size >= 24)
+        {
+            d0 = ((ULONG *)info)[0]; d1 = ((ULONG *)info)[1]; d2 = ((ULONG *)info)[2];
+            d3 = ((ULONG *)info)[3]; d4 = ((ULONG *)info)[4]; d5 = ((ULONG *)info)[5];
+        }
+        WINE_BACKTRACE_LOG( "--- SPArch qlen=%u size=%u len=%u status=%08x d=%08x %08x %08x %08x %08x %08x\n",
+                            query_len, size, len, ret, d0, d1, d2, d3, d4, d5 );
+    }
     if (ret_size) *ret_size = len;
     return ret;
 }

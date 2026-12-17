@@ -404,6 +404,8 @@ NTSTATUS WINAPI NtOpenKeyEx( HANDLE *key, ACCESS_MASK access, const OBJECT_ATTRI
     }
     SERVER_END_REQ;
     TRACE("<- %p\n", *key);
+    if (attr->ObjectName && attr->ObjectName->Length && attr->ObjectName->Length <= 128 * sizeof(WCHAR))
+        WINE_BACKTRACE_LOG( "--- OpenKey %s access %x -> %08x\n", wine_dbgstr_us(attr->ObjectName), access, ret );
     return ret;
 }
 

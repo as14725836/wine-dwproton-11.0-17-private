@@ -7766,7 +7766,7 @@ NTSTATUS WINAPI NtWow64GetNativeSystemInformation( SYSTEM_INFORMATION_CLASS clas
                                                    ULONG len, ULONG *retlen )
 {
     NTSTATUS status;
-
+    WINE_BACKTRACE_LOG( "--- Wow64SysInfo class %x len %u\n", class, len );
     switch (class)
     {
     case SystemCpuInformation:
@@ -7774,21 +7774,30 @@ NTSTATUS WINAPI NtWow64GetNativeSystemInformation( SYSTEM_INFORMATION_CLASS clas
         if (!status && is_old_wow64())
         {
             SYSTEM_CPU_INFORMATION *cpu = info;
-
             if (cpu->ProcessorArchitecture == PROCESSOR_ARCHITECTURE_INTEL)
                 cpu->ProcessorArchitecture = PROCESSOR_ARCHITECTURE_AMD64;
         }
-        return status;
+        break;
     case SystemBasicInformation:
     case SystemEmulationBasicInformation:
     case SystemEmulationProcessorInformation:
-        return NtQuerySystemInformation( class, info, len, retlen );
+        status = NtQuerySystemInformation( class, info, len, retlen );
+        break;
     case SystemNativeBasicInformation:
-        return NtQuerySystemInformation( SystemBasicInformation, info, len, retlen );
+        status = NtQuerySystemInformation( SystemBasicInformation, info, len, retlen );
+        break;
     default:
         if (is_old_wow64()) return STATUS_INVALID_INFO_CLASS;
-        return NtQuerySystemInformation( class, info, len, retlen );
+        status = NtQuerySystemInformation( class, info, len, retlen );
+        break;
     }
+    WINE_BACKTRACE_LOG( "--- Wow64SysInfo -> %08x retlen %u d %08x %08x %08x %08x\n", status,
+                        retlen ? *retlen : 0,
+                        (!status && info && len >= 4) ? ((ULONG *)info)[0] : 0,
+                        (!status && info && len >= 8) ? ((ULONG *)info)[1] : 0,
+                        (!status && info && len >= 12) ? ((ULONG *)info)[2] : 0,
+                        (!status && info && len >= 16) ? ((ULONG *)info)[3] : 0 );
+    return status;
 }
 
 /***********************************************************************

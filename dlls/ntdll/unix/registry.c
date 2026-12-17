@@ -405,7 +405,18 @@ NTSTATUS WINAPI NtOpenKeyEx( HANDLE *key, ACCESS_MASK access, const OBJECT_ATTRI
     SERVER_END_REQ;
     TRACE("<- %p\n", *key);
     if (attr->ObjectName && attr->ObjectName->Length && attr->ObjectName->Length <= 128 * sizeof(WCHAR))
-        WINE_BACKTRACE_LOG( "--- OpenKey %s access %x -> %08x\n", wine_dbgstr_us(attr->ObjectName), access, ret );
+    {
+        char namebuf[129];
+        unsigned int i, n = attr->ObjectName->Length / sizeof(WCHAR);
+        if (n > 128) n = 128;
+        for (i = 0; i < n; i++)
+        {
+            WCHAR c = attr->ObjectName->Buffer[i];
+            namebuf[i] = (c >= 32 && c < 127) ? (char)c : '?';
+        }
+        namebuf[n] = 0;
+        WINE_BACKTRACE_LOG( "--- OpenKey %s access %x -> %08x\n", namebuf, access, ret );
+    }
     return ret;
 }
 

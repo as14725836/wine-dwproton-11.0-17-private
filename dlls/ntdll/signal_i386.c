@@ -150,6 +150,59 @@ NTSTATUS call_seh_handlers( EXCEPTION_RECORD *rec, CONTEXT *context )
             of = of->Prev;
         }
     }
+    if (WINE_BACKTRACE_LOG_ON())
+    {
+        DWORD ebpf[20];
+        SIZE_T fgot = 0, fj;
+        static const char fhex[] = "0123456789abcdef";
+        char fstr[4 * 9 + 1];
+        const char *fb = (const char *)(ULONG_PTR)context->Ebp - 0x10;
+
+        if (context->Ebp > 0x10000 &&
+            !NtReadVirtualMemory( NtCurrentProcess(), fb, ebpf, sizeof(ebpf), &fgot ) &&
+            fgot == sizeof(ebpf))
+        {
+            for (fj = 0; fj < 20; fj += 4)
+            {
+                SIZE_T k, col = 0;
+                for (k = fj; k < fj + 4; k++, col++)
+                {
+                    unsigned v = ebpf[k];
+                    SIZE_T b;
+                    for (b = 0; b < 8; b++) fstr[9 * col + b] = fhex[(v >> (28 - 4 * b)) & 15];
+                    fstr[9 * col + 8] = ' ';
+                }
+                fstr[9 * col - 1] = 0;
+                WINE_BACKTRACE_LOG( "--- ebpf %p: %s\n", fb + 4 * fj, fstr );
+            }
+            {
+                DWORD arg = ebpf[6];
+                unsigned char mb[64];
+                SIZE_T mgot = 0;
+
+                WINE_BACKTRACE_LOG( "--- ebp+8 %08x ebp+0xc %08x ebp+0x10 %08x\n", arg, ebpf[7], ebpf[8] );
+                if (arg > 0x10000 &&
+                    !NtReadVirtualMemory( NtCurrentProcess(), (void *)arg, mb, sizeof(mb), &mgot ) && mgot)
+                {
+                    for (fj = 0; fj < mgot; fj += 4)
+                    {
+                        SIZE_T k, col = 0;
+                        unsigned v;
+                        memcpy( &v, mb + fj, 4 );
+                        for (k = 0; k < 1; k++, col++)
+                        {
+                            SIZE_T b;
+                            for (b = 0; b < 8; b++) fstr[9 * col + b] = fhex[(v >> (28 - 4 * b)) & 15];
+                            fstr[9 * col + 8] = ' ';
+                        }
+                        fstr[9 * col - 1] = 0;
+                        WINE_BACKTRACE_LOG( "--- rec %p: %s\n", (const char *)arg + fj, fstr );
+                    }
+                }
+            }
+        }
+    }
+
     while (frame != (EXCEPTION_REGISTRATION_RECORD*)~0UL)
     {
         /* Check frame address */

@@ -104,6 +104,7 @@ WINE_DEFAULT_DEBUG_CHANNEL(virtual);
 WINE_DECLARE_DEBUG_CHANNEL(module);
 WINE_DECLARE_DEBUG_CHANNEL(virtual_ranges);
 WINE_DECLARE_DEBUG_CHANNEL(virtstat);
+WINE_DECLARE_DEBUG_CHANNEL(seh);
 
 /* Gdb integration, in loader/main.c */
 static struct r_debug *wine_r_debug;

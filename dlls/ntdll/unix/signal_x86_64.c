@@ -27,6 +27,8 @@
 #include "config.h"
 
 #include <assert.h>
+#include <errno.h>
+#include <fcntl.h>
 #include <pthread.h>
 #include <signal.h>
 #include <stdlib.h>
@@ -2556,6 +2558,111 @@ static inline BOOL check_invalid_gsbase( ucontext_t *ucontext )
 }
 
 
+/* async-signal-safe helpers for crash dump */
+static int dump_hexdigit( int c )
+{
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+
+static void dump_write( int fd, const void *buf, size_t len )
+{
+    const char *ptr = buf;
+    while (len)
+    {
+        ssize_t r = write( fd, ptr, len );
+        if (r <= 0) return;
+        ptr += r;
+        len -= r;
+    }
+}
+
+static void dump_some_memory( const void *ctx )
+{
+    static int done;
+    static char maps[262144];
+    char hdr[512];
+    int mfd, fd, n, len;
+    const char *ptr, *end;
+    unsigned long long start, stop;
+
+    if (done) return;
+    done = 1;
+    fprintf( stderr, "DUMP: start\n" );
+    fflush( stderr );
+
+    mfd = open( "/proc/self/maps", O_RDONLY );
+    if (mfd < 0) { fprintf( stderr, "DUMP: open maps failed %d\n", errno ); return; }
+    n = read( mfd, maps, 262143 );
+    close( mfd );
+    if (n <= 0) { fprintf( stderr, "DUMP: read maps failed %d\n", errno ); return; }
+    maps[n] = 0;
+
+    fd = open( "/storage/emulated/0/soikano_maps.txt", O_WRONLY | O_CREAT | O_TRUNC, 0666 );
+    if (fd >= 0) { dump_write( fd, maps, n ); close( fd ); }
+    else fprintf( stderr, "DUMP: open maps.txt failed %d\n", errno );
+
+    fd = open( "/storage/emulated/0/soikano_dump.bin", O_WRONLY | O_CREAT | O_TRUNC, 0666 );
+    if (fd < 0) { fprintf( stderr, "DUMP: open dump.bin failed %d\n", errno ); return; }
+    fprintf( stderr, "DUMP: writing\n" );
+    fflush( stderr );
+
+    len = snprintf( hdr, sizeof(hdr),
+                    "CTX32 rip=%llx rsp=%llx rbp=%llx rax=%llx rbx=%llx rcx=%llx rdx=%llx rsi=%llx rdi=%llx cs=%x\n",
+                    (unsigned long long)((const CONTEXT *)ctx)->Rip,
+                    (unsigned long long)((const CONTEXT *)ctx)->Rsp,
+                    (unsigned long long)((const CONTEXT *)ctx)->Rbp,
+                    (unsigned long long)((const CONTEXT *)ctx)->Rax,
+                    (unsigned long long)((const CONTEXT *)ctx)->Rbx,
+                    (unsigned long long)((const CONTEXT *)ctx)->Rcx,
+                    (unsigned long long)((const CONTEXT *)ctx)->Rdx,
+                    (unsigned long long)((const CONTEXT *)ctx)->Rsi,
+                    (unsigned long long)((const CONTEXT *)ctx)->Rdi,
+                    (unsigned)((const CONTEXT *)ctx)->SegCs );
+    dump_write( fd, hdr, len );
+
+    ptr = maps;
+    end = maps + n;
+    while (ptr < end)
+    {
+        const char *q = ptr;
+        unsigned long long v = 0;
+        const char *t;
+        int d;
+        while (q < end && *q != '\n') q++;
+        t = ptr;
+        d = (t < q) ? dump_hexdigit( *t ) : -1;
+        if (d >= 0)
+        {
+            while (t < q && (d = dump_hexdigit( *t )) >= 0) { v = v * 16 + d; t++; }
+            if (t < q && *t == '-')
+            {
+                start = v;
+                t++;
+                v = 0;
+                while (t < q && (d = dump_hexdigit( *t )) >= 0) { v = v * 16 + d; t++; }
+                stop = v;
+                while (t < q && *t == ' ') t++;
+                if (t < q && *t == 'r' && stop > start && stop <= 0x100000000ULL
+                    && (stop - start) <= 0x4000000ULL)
+                {
+                    unsigned int a = (unsigned int)start;
+                    unsigned int sz = (unsigned int)(stop - start);
+                    dump_write( fd, &a, 4 );
+                    dump_write( fd, &sz, 4 );
+                    dump_write( fd, (const void *)(ULONG_PTR)a, sz );
+                }
+            }
+        }
+        ptr = q + 1;
+    }
+    close( fd );
+    fprintf( stderr, "DUMP: done\n" );
+    fflush( stderr );
+}
+
 /**********************************************************************
  *		segv_handler
  *
@@ -2656,6 +2763,9 @@ static void segv_handler( int signal, siginfo_t *siginfo, void *sigcontext )
         rec.ExceptionCode = EXCEPTION_ILLEGAL_INSTRUCTION;
         break;
     }
+    if (CS_sig(ucontext) != cs64_sel && rec.ExceptionCode == EXCEPTION_ACCESS_VIOLATION &&
+        rec.ExceptionInformation[1] >= 0x07000000 && rec.ExceptionInformation[1] < 0x08000000)
+        dump_some_memory( &context.c );
     if (handle_syscall_fault( ucontext, &rec, &context.c )) return;
     setup_raise_exception( ucontext, &rec, &context );
 }

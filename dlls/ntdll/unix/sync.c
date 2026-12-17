@@ -2474,9 +2474,27 @@ NTSTATUS WINAPI NtYieldExecution(void)
 /******************************************************************
  *		NtDelayExecution (NTDLL.@)
  */
+static BOOL is_readable_timeout( const LARGE_INTEGER *timeout )
+{
+    MEMORY_BASIC_INFORMATION info;
+
+    if (!timeout || (ULONG_PTR)timeout < 0x10000) return FALSE;
+    if (NtQueryVirtualMemory( GetCurrentProcess(), timeout, MemoryBasicInformation, &info, sizeof(info), NULL ))
+        return FALSE;
+    if (info.State != MEM_COMMIT || (info.Protect & (PAGE_NOACCESS | PAGE_GUARD))) return FALSE;
+    if ((ULONG_PTR)timeout + sizeof(*timeout) > (ULONG_PTR)info.BaseAddress + info.RegionSize) return FALSE;
+    return TRUE;
+}
+
 NTSTATUS WINAPI NtDelayExecution( BOOLEAN alertable, const LARGE_INTEGER *timeout )
 {
     unsigned int status = STATUS_SUCCESS;
+
+    if (!is_readable_timeout( timeout ))
+    {
+        fprintf( stderr, "NtDelayExecution bad timeout %p -> STATUS_ACCESS_VIOLATION\n", timeout );
+        return STATUS_ACCESS_VIOLATION;
+    }
 
     /* if alertable, we need to query the server */
     if (alertable)
@@ -2989,7 +3007,10 @@ NTSTATUS WINAPI NtRemoveIoCompletionEx( HANDLE handle, FILE_IO_COMPLETION_INFORM
     }
     if (status == STATUS_USER_APC)
     {
-        status = NtDelayExecution( TRUE, NULL );
+        LARGE_INTEGER infinite;
+
+        infinite.QuadPart = TIMEOUT_INFINITE;
+        status = NtDelayExecution( TRUE, &infinite );
         assert( status == STATUS_USER_APC );
         goto done;
     }

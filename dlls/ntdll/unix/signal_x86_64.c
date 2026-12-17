@@ -2579,17 +2579,16 @@ static void dump_write( int fd, const void *buf, size_t len )
     }
 }
 
-static void dump_some_memory( const void *ctx )
+static void dump_some_memory( const void *ctx, const char *binpath, const char *mapspath, int *done )
 {
-    static int done;
     static char maps[262144];
     char hdr[512];
     int mfd, fd, n, len;
     const char *ptr, *end;
     unsigned long long start, stop;
 
-    if (done) return;
-    done = 1;
+    if (*done) return;
+    *done = 1;
     fprintf( stderr, "DUMP: start\n" );
     fflush( stderr );
 
@@ -2600,17 +2599,17 @@ static void dump_some_memory( const void *ctx )
     if (n <= 0) { fprintf( stderr, "DUMP: read maps failed %d\n", errno ); return; }
     maps[n] = 0;
 
-    fd = open( "/storage/emulated/0/soikano_maps.txt", O_WRONLY | O_CREAT | O_TRUNC, 0666 );
+    fd = open( mapspath, O_WRONLY | O_CREAT | O_TRUNC, 0666 );
     if (fd >= 0) { dump_write( fd, maps, n ); close( fd ); }
     else fprintf( stderr, "DUMP: open maps.txt failed %d\n", errno );
 
-    fd = open( "/storage/emulated/0/soikano_dump.bin", O_WRONLY | O_CREAT | O_TRUNC, 0666 );
+    fd = open( binpath, O_WRONLY | O_CREAT | O_TRUNC, 0666 );
     if (fd < 0) { fprintf( stderr, "DUMP: open dump.bin failed %d\n", errno ); return; }
     fprintf( stderr, "DUMP: writing\n" );
     fflush( stderr );
 
     len = snprintf( hdr, sizeof(hdr),
-                    "CTX32 rip=%llx rsp=%llx rbp=%llx rax=%llx rbx=%llx rcx=%llx rdx=%llx rsi=%llx rdi=%llx cs=%x\n",
+                    "CTX32 rip=%llx rsp=%llx rbp=%llx rax=%llx rbx=%llx rcx=%llx rdx=%llx rsi=%llx rdi=%llx cs=%x efl=%llx\n",
                     (unsigned long long)((const CONTEXT *)ctx)->Rip,
                     (unsigned long long)((const CONTEXT *)ctx)->Rsp,
                     (unsigned long long)((const CONTEXT *)ctx)->Rbp,
@@ -2620,7 +2619,8 @@ static void dump_some_memory( const void *ctx )
                     (unsigned long long)((const CONTEXT *)ctx)->Rdx,
                     (unsigned long long)((const CONTEXT *)ctx)->Rsi,
                     (unsigned long long)((const CONTEXT *)ctx)->Rdi,
-                    (unsigned)((const CONTEXT *)ctx)->SegCs );
+                    (unsigned)((const CONTEXT *)ctx)->SegCs,
+                    (unsigned long long)((const CONTEXT *)ctx)->EFlags );
     dump_write( fd, hdr, len );
 
     ptr = maps;
@@ -2765,7 +2765,18 @@ static void segv_handler( int signal, siginfo_t *siginfo, void *sigcontext )
     }
     if (CS_sig(ucontext) != cs64_sel && rec.ExceptionCode == EXCEPTION_PRIV_INSTRUCTION &&
         (ULONG_PTR)rec.ExceptionAddress == 0x7f4f5e)
-        dump_some_memory( &context.c );
+    {
+        static int sti_done;
+        dump_some_memory( &context.c, "/storage/emulated/0/soikano_dump.bin",
+                          "/storage/emulated/0/soikano_maps.txt", &sti_done );
+    }
+    if (CS_sig(ucontext) != cs64_sel && rec.ExceptionCode == EXCEPTION_ACCESS_VIOLATION &&
+        rec.ExceptionInformation[1] >= 0x07000000 && rec.ExceptionInformation[1] < 0x08000000)
+    {
+        static int av_done;
+        dump_some_memory( &context.c, "/storage/emulated/0/soikano_crash.bin",
+                          "/storage/emulated/0/soikano_crash_maps.txt", &av_done );
+    }
     if (handle_syscall_fault( ucontext, &rec, &context.c )) return;
     setup_raise_exception( ucontext, &rec, &context );
 }

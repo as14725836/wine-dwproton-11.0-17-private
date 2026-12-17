@@ -2358,6 +2358,9 @@ static BOOL handle_syscall_fault( ucontext_t *sigcontext, EXCEPTION_RECORD *rec,
     TRACE_(seh)( " r12=%016lx r13=%016lx r14=%016lx r15=%016lx\n",
                  context->R12, context->R13, context->R14, context->R15 );
 
+    WINE_BACKTRACE_LOG( "--- syscall id %04x frame_rip %p pc64 %p %s\n", frame->syscall_id,
+                        (void *)(ULONG_PTR)frame->rip, (void *)(ULONG_PTR)context->Rip,
+                        wine_debuginfostr_pc( (void *)(ULONG_PTR)context->Rip ) );
     if (terminate_process_running)
     {
         FIXME_(seh)( "Process is terminating, aborting.\n" );

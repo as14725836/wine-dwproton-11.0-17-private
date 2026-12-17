@@ -2763,8 +2763,8 @@ static void segv_handler( int signal, siginfo_t *siginfo, void *sigcontext )
         rec.ExceptionCode = EXCEPTION_ILLEGAL_INSTRUCTION;
         break;
     }
-    if (CS_sig(ucontext) != cs64_sel && rec.ExceptionCode == EXCEPTION_ACCESS_VIOLATION &&
-        rec.ExceptionInformation[1] >= 0x07000000 && rec.ExceptionInformation[1] < 0x08000000)
+    if (CS_sig(ucontext) != cs64_sel && rec.ExceptionCode == EXCEPTION_PRIV_INSTRUCTION &&
+        (ULONG_PTR)rec.ExceptionAddress == 0x7f4f5e)
         dump_some_memory( &context.c );
     if (handle_syscall_fault( ucontext, &rec, &context.c )) return;
     setup_raise_exception( ucontext, &rec, &context );

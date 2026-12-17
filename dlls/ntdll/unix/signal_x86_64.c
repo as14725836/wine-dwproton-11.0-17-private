@@ -2579,6 +2579,13 @@ static void dump_write( int fd, const void *buf, size_t len )
     }
 }
 
+/* single-step (TF) trace ring used to find the jump source before the free-memory AV */
+#define EIP_RING_SIZE 1024
+static unsigned long eip_ring[EIP_RING_SIZE];
+static unsigned int eip_ring_pos;
+static unsigned long long eip_trace_steps;
+static int eip_trace_on;
+
 static void dump_some_memory( const void *ctx, const char *binpath, const char *mapspath, int *done )
 {
     static char maps[262144];
@@ -2769,6 +2776,12 @@ static void segv_handler( int signal, siginfo_t *siginfo, void *sigcontext )
         static int sti_done;
         dump_some_memory( &context.c, "/storage/emulated/0/soikano_dump.bin",
                           "/storage/emulated/0/soikano_maps.txt", &sti_done );
+        if (!eip_trace_on)
+        {
+            eip_trace_on = 1;
+            context.c.EFlags |= 0x100;  /* TF: single-step until the AV */
+            fprintf( stderr, "STEPTRACE: enabled at 0x7f4f5e\n" );
+        }
     }
     if (CS_sig(ucontext) != cs64_sel && rec.ExceptionCode == EXCEPTION_ACCESS_VIOLATION &&
         rec.ExceptionInformation[1] >= 0x07000000 && rec.ExceptionInformation[1] < 0x08000000)
@@ -2776,6 +2789,14 @@ static void segv_handler( int signal, siginfo_t *siginfo, void *sigcontext )
         static int av_done;
         dump_some_memory( &context.c, "/storage/emulated/0/soikano_crash.bin",
                           "/storage/emulated/0/soikano_crash_maps.txt", &av_done );
+        if (eip_trace_on)
+        {
+            unsigned int i, n = eip_ring_pos < EIP_RING_SIZE ? eip_ring_pos : EIP_RING_SIZE;
+            eip_trace_on = 0;
+            fprintf( stderr, "STEPTRACE: %llu steps, last %u eips:\n", eip_trace_steps, n );
+            for (i = 0; i < n; i++)
+                fprintf( stderr, "STEP %08lx\n", eip_ring[(eip_ring_pos - n + i) & (EIP_RING_SIZE - 1)] );
+        }
     }
     if (handle_syscall_fault( ucontext, &rec, &context.c )) return;
     setup_raise_exception( ucontext, &rec, &context );
@@ -2794,6 +2815,20 @@ static void trap_handler( int signal, siginfo_t *siginfo, void *sigcontext )
     struct xcontext context;
 
     if (handle_syscall_trap( ucontext, siginfo )) return;
+
+    if (eip_trace_on && CS_sig(ucontext) != cs64_sel)
+    {
+        if (eip_trace_steps < 20000000)
+        {
+            eip_ring[eip_ring_pos & (EIP_RING_SIZE - 1)] = RIP_sig(ucontext);
+            eip_ring_pos++;
+            eip_trace_steps++;
+            EFL_sig(ucontext) |= 0x100;
+        }
+        else eip_trace_on = 0;
+        leave_handler( ucontext );
+        return;
+    }
 
     rec.ExceptionAddress = (void *)RIP_sig(ucontext);
     save_context( &context, ucontext );

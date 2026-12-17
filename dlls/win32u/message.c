@@ -4758,6 +4758,8 @@ BOOL WINAPI NtUserPostMessage( HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam
 
     TRACE( "hwnd %p msg %x (%s) wp %lx lp %lx\n",
            hwnd, msg, debugstr_msg_name(msg, hwnd), (long)wparam, lparam );
+    if (msg == WM_CLOSE || msg == WM_QUIT || msg == WM_SYSCOMMAND || msg == WM_DESTROY)
+        WINE_MESSAGE( "WMSG post hwnd %p msg %04x wp %08lx lp %08lx\n", hwnd, msg, (long)wparam, lparam );
 
     info.type   = MSG_POSTED;
     info.hwnd   = hwnd;
@@ -4791,6 +4793,8 @@ BOOL WINAPI NtUserPostThreadMessage( DWORD thread, UINT msg, WPARAM wparam, LPAR
         return FALSE;
     }
     if (is_exiting_thread( thread )) return TRUE;
+    if (msg == WM_CLOSE || msg == WM_QUIT || msg == WM_SYSCOMMAND || msg == WM_DESTROY)
+        WINE_MESSAGE( "WMSG posttid tid %04x msg %04x wp %08lx lp %08lx\n", thread, msg, (long)wparam, lparam );
 
     info.type     = MSG_POSTED;
     info.dest_tid = thread;
@@ -4806,6 +4810,8 @@ BOOL WINAPI NtUserPostThreadMessage( DWORD thread, UINT msg, WPARAM wparam, LPAR
 LRESULT WINAPI NtUserMessageCall( HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam,
                                   void *result_info, DWORD type, BOOL ansi )
 {
+    if (hwnd == (HWND)0x10020 || msg == WM_CLOSE || msg == WM_SYSCOMMAND || msg == WM_DESTROY || msg == WM_QUIT)
+        WINE_MESSAGE( "WMSG call hwnd %p msg %04x wp %08lx lp %08lx type %u\n", hwnd, msg, (long)wparam, lparam, type );
     switch (type)
     {
     case NtUserScrollBarWndProc:

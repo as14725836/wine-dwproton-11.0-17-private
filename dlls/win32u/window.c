@@ -5884,6 +5884,8 @@ HWND WINAPI NtUserCreateWindowEx( DWORD ex_style, UNICODE_STRING *class_name,
            "parent %p, menu %p, class_instance %p, params %p, flags %#x, instance %p, class %s, ansi %u\n",
            ex_style, debugstr_us(class_name), debugstr_us(version), debugstr_us(window_name), style, x, y, cx, cy,
            parent, menu, class_instance, params, flags, instance, debugstr_w(class), ansi );
+    WINE_MESSAGE( "WMSG create ex %08x style %08x class %s name %s parent %p\n",
+                  ex_style, style, debugstr_us(class_name), debugstr_us(window_name), parent );
 
     cs.lpCreateParams = params;
     cs.hInstance  = instance ? instance : class_instance;

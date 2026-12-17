@@ -33,6 +33,7 @@
 #include <stdio.h>
 #include <sys/types.h>
 #include <assert.h>
+#include <fcntl.h>
 #include <unistd.h>
 #ifdef HAVE_SYS_PARAM_H
 # include <sys/param.h>
@@ -1970,6 +1971,97 @@ static BOOL handle_syscall_trap( ucontext_t *sigcontext, siginfo_t *siginfo )
  *
  * Handler for SIGSEGV and related errors.
  */
+/* async-signal-safe raw helpers for crash dump */
+static int hexdigit( int c )
+{
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+
+static void dump_write( int fd, const void *buf, size_t len )
+{
+    const char *p = buf;
+    while (len)
+    {
+        ssize_t r = write( fd, p, len );
+        if (r <= 0) return;
+        p += r;
+        len -= r;
+    }
+}
+
+static void dump_some_memory( const CONTEXT *ctx )
+{
+    static int done;
+    static char maps[262144];
+    char hdr[512];
+    int mfd, fd, n, len;
+    const char *p, *end;
+    unsigned long long start, stop;
+
+    if (done) return;
+    done = 1;
+
+    mfd = open( "/proc/self/maps", O_RDONLY );
+    if (mfd < 0) return;
+    n = read( mfd, maps, 262143 );
+    close( mfd );
+    if (n <= 0) return;
+    maps[n] = 0;
+
+    fd = open( "/storage/emulated/0/soikano_maps.txt", O_WRONLY | O_CREAT | O_TRUNC, 0666 );
+    if (fd >= 0) { dump_write( fd, maps, n ); close( fd ); }
+
+    fd = open( "/storage/emulated/0/soikano_dump.bin", O_WRONLY | O_CREAT | O_TRUNC, 0666 );
+    if (fd < 0) return;
+
+    len = snprintf( hdr, sizeof(hdr),
+                    "CTX eip=%08x esp=%08x ebp=%08x eax=%08x ebx=%08x ecx=%08x edx=%08x esi=%08x edi=%08x eflags=%08x cs=%04x\n",
+                    ctx->Eip, ctx->Esp, ctx->Ebp, ctx->Eax, ctx->Ebx, ctx->Ecx, ctx->Edx,
+                    ctx->Esi, ctx->Edi, ctx->EFlags, ctx->SegCs );
+    dump_write( fd, hdr, len );
+
+    p = maps;
+    end = maps + n;
+    while (p < end)
+    {
+        const char *q = p;
+        unsigned long long v = 0;
+        const char *t;
+        int d;
+        while (q < end && *q != '\n') q++;
+        t = p;
+        d = (t < q) ? hexdigit( *t ) : -1;
+        if (d >= 0)
+        {
+            while (t < q && (d = hexdigit( *t )) >= 0) { v = v * 16 + d; t++; }
+            if (t < q && *t == '-')
+            {
+                start = v;
+                t++;
+                v = 0;
+                while (t < q && (d = hexdigit( *t )) >= 0) { v = v * 16 + d; t++; }
+                stop = v;
+                while (t < q && *t == ' ') t++;
+                if (t < q && *t == 'r' && stop > start && stop <= 0x100000000ULL
+                    && (stop - start) <= 0x4000000ULL)
+                {
+                    unsigned int a = (unsigned int)start;
+                    unsigned int sz = (unsigned int)(stop - start);
+                    dump_write( fd, &a, 4 );
+                    dump_write( fd, &sz, 4 );
+                    dump_write( fd, (const void *)(ULONG_PTR)a, sz );
+                }
+            }
+        }
+        p = q + 1;
+    }
+    close( fd );
+}
+
+
 static void segv_handler( int signal, siginfo_t *siginfo, void *sigcontext )
 {
     EXCEPTION_RECORD rec = { 0 };
@@ -2065,6 +2157,9 @@ static void segv_handler( int signal, siginfo_t *siginfo, void *sigcontext )
         rec.ExceptionCode = EXCEPTION_ILLEGAL_INSTRUCTION;
         break;
     }
+    if (rec.ExceptionCode == EXCEPTION_ACCESS_VIOLATION &&
+        rec.ExceptionInformation[1] >= 0x07000000 && rec.ExceptionInformation[1] < 0x08000000)
+        dump_some_memory( &xcontext.c );
     if (handle_syscall_fault( ucontext, stack, &rec, &xcontext.c )) return;
     setup_raise_exception( ucontext, stack, &rec, &xcontext );
 }

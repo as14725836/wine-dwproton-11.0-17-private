@@ -131,6 +131,7 @@ extern unixlib_handle_t __wine_unixlib_handle;
 #define WINE_BACKTRACE_LOG_ON() WARN_ON(seh)
 
 #define WINE_BACKTRACE_LOG(args...) do { \
+        WINE_DECLARE_DEBUG_CHANNEL(seh); \
         WARN_(seh)("backtrace: " args); \
     } while (0)
 

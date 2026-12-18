@@ -2799,22 +2799,27 @@ static void segv_handler( int signal, siginfo_t *siginfo, void *sigcontext )
         dump_some_memory( &context.c, "/storage/emulated/0/soikano_crash.bin",
                           "/storage/emulated/0/soikano_crash_maps.txt", &av_done );
     }
-    if (CS_sig(ucontext) != cs64_sel && rec.ExceptionCode == EXCEPTION_ACCESS_VIOLATION && eip_trace_on)
+    if (CS_sig(ucontext) != cs64_sel && rec.ExceptionCode == EXCEPTION_ACCESS_VIOLATION)
     {
-        unsigned int i, n = eip_ring_pos < EIP_RING_SIZE ? eip_ring_pos : EIP_RING_SIZE;
         static int av_dump_idx;
-        if (n > 4096) n = 4096;
-        fprintf( stderr, "STEPAV: %llu steps, av at %p fault %p, last %u eips:\n",
-                 eip_trace_steps, rec.ExceptionAddress, (void *)rec.ExceptionInformation[1], n );
-        for (i = 0; i < n; i++)
-            fprintf( stderr, "STEP %08lx\n", eip_ring[(eip_ring_pos - n + i) & (EIP_RING_SIZE - 1)] );
-        fflush( stderr );
+        char path[128];
+        /* TF single-stepping perturbs the protector (pushfd/rdtsc), so stop at the first AV */
+        if (eip_trace_on)
         {
-            char path[128];
-            snprintf( path, sizeof(path), "/storage/emulated/0/soikano_av%u.bin", av_dump_idx++ );
-            dump_raw( path, (const void *)0x400000, 0x6f3000 );
+            unsigned int i, n = eip_ring_pos < EIP_RING_SIZE ? eip_ring_pos : EIP_RING_SIZE;
+            if (n > 4096) n = 4096;
+            eip_trace_on = 0;
+            context.c.EFlags &= ~0x100;
+            fprintf( stderr, "STEPAV: %llu steps, av at %p fault %p, last %u eips:\n",
+                     eip_trace_steps, rec.ExceptionAddress, (void *)rec.ExceptionInformation[1], n );
+            for (i = 0; i < n; i++)
+                fprintf( stderr, "STEP %08lx\n", eip_ring[(eip_ring_pos - n + i) & (EIP_RING_SIZE - 1)] );
+            fflush( stderr );
         }
-        context.c.EFlags |= 0x100;  /* keep tracing through the AV */
+        snprintf( path, sizeof(path), "/storage/emulated/0/soikano_av%u.bin", av_dump_idx++ );
+        dump_raw( path, (const void *)0x400000, 0x6f3000 );
+        fprintf( stderr, "AVDUMP: %s at %p fault %p\n", path, rec.ExceptionAddress,
+                 (void *)rec.ExceptionInformation[1] );
     }
     if (handle_syscall_fault( ucontext, &rec, &context.c )) return;
     setup_raise_exception( ucontext, &rec, &context );

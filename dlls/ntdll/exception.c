@@ -198,6 +198,10 @@ NTSTATUS WINAPI dispatch_exception( EXCEPTION_RECORD *rec, CONTEXT *context )
 {
     NTSTATUS status;
     DWORD i;
+    static ULONG_PTR exc_ring[64];
+    static unsigned int exc_pos;
+
+    exc_ring[exc_pos++ & 63] = (ULONG_PTR)rec->ExceptionAddress;
 
     if (need_backtrace(rec->ExceptionCode))
     {
@@ -301,6 +305,49 @@ NTSTATUS WINAPI dispatch_exception( EXCEPTION_RECORD *rec, CONTEXT *context )
                             sbuf[9 * col - 1] = 0;
                             WINE_BACKTRACE_LOG( "--- stack %p: %s\n", sbase + 4 * j, sbuf );
                         }
+                    }
+                }
+            }
+        }
+#endif
+#ifdef __i386__
+        {
+            static LONG free_dumps;
+            MEMORY_BASIC_INFORMATION fmbi;
+            SIZE_T flen = 0;
+
+            if (!NtQueryVirtualMemory( NtCurrentProcess(), rec->ExceptionAddress, MemoryBasicInformation,
+                                       &fmbi, sizeof(fmbi), &flen ) && fmbi.State != MEM_COMMIT &&
+                InterlockedIncrement( &free_dumps ) <= 4)
+            {
+                DWORD stk[144];
+                char sbuf[8 * 9 + 1];
+                SIZE_T sgot = 0, n, j, k, col;
+                const char *sbase = (const char *)(ULONG_PTR)context->Esp - 0x40;
+                unsigned int r;
+
+                WINE_BACKTRACE_LOG( "--- free-region exec at %p state %lx\n", rec->ExceptionAddress, (unsigned long)fmbi.State );
+                WINE_BACKTRACE_LOG( "--- ctx eax %08x ebx %08x ecx %08x edx %08x esi %08x edi %08x ebp %08x esp %08x\n",
+                                    context->Eax, context->Ebx, context->Ecx, context->Edx, context->Esi,
+                                    context->Edi, context->Ebp, context->Esp );
+                WINE_BACKTRACE_LOG( "--- recent exceptions:" );
+                for (r = 0; r < 64; r++) WINE_BACKTRACE_LOG( " %08x", (unsigned)(DWORD)exc_ring[(exc_pos - 64 + r) & 63] );
+                WINE_BACKTRACE_LOG( "\n" );
+                if (!NtReadVirtualMemory( NtCurrentProcess(), sbase, stk, sizeof(stk), &sgot ) && sgot >= 16)
+                {
+                    n = sgot / 4;
+                    for (j = 0; j < n; j += 8)
+                    {
+                        col = 0;
+                        for (k = j; k < n && k < j + 8; k++, col++)
+                        {
+                            unsigned v = stk[k];
+                            SIZE_T b;
+                            for (b = 0; b < 8; b++) sbuf[9 * col + b] = hexd[(v >> (28 - 4 * b)) & 15];
+                            sbuf[9 * col + 8] = ' ';
+                        }
+                        sbuf[9 * col - 1] = 0;
+                        WINE_BACKTRACE_LOG( "--- stack %p: %s\n", sbase + 4 * j, sbuf );
                     }
                 }
             }

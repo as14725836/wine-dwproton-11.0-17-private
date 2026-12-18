@@ -474,7 +474,7 @@
 @ stdcall -import FatalAppExitA(long str)
 @ stdcall -import FatalAppExitW(long wstr)
 @ stdcall FatalExit(long)
-@ stdcall FileTimeToDosDateTime(ptr ptr ptr)
+@ stdcall -import FileTimeToDosDateTime(ptr ptr ptr)
 @ stdcall -import FileTimeToLocalFileTime(ptr ptr)
 @ stdcall -import FileTimeToSystemTime(ptr ptr)
 @ stdcall -import FillConsoleOutputAttribute(long long long long ptr)
@@ -1151,7 +1151,7 @@
 @ stub OpenDataFile
 @ stdcall -import OpenEventA(long long str)
 @ stdcall -import OpenEventW(long long wstr)
-@ stdcall OpenFile(str ptr long)
+@ stdcall -import OpenFile(str ptr long)
 @ stdcall -import OpenFileById(long ptr long long ptr long)
 @ stdcall OpenFileMappingA(long long str)
 @ stdcall -import OpenFileMappingW(long long wstr)
@@ -1693,15 +1693,15 @@
 @ cdecl -arch=arm64ec -norelay __chkstk_arm64ec() NTDLL.__chkstk_arm64ec
 @ stub _DebugOut
 @ stub _DebugPrintf
-@ stdcall _hread(long ptr long)
-@ stdcall _hwrite(long ptr long)
-@ stdcall _lclose(long)
-@ stdcall _lcreat(str long)
-@ stdcall _llseek(long long long)
+@ stdcall -import _hread(long ptr long)
+@ stdcall -import _hwrite(long ptr long)
+@ stdcall -import _lclose(long)
+@ stdcall -import _lcreat(str long)
+@ stdcall -import _llseek(long long long)
 @ stdcall -arch=x86_64 -private _local_unwind(ptr ptr) NTDLL._local_unwind
-@ stdcall _lopen(str long)
-@ stdcall _lread(long ptr long)
-@ stdcall _lwrite(long ptr long)
+@ stdcall -import _lopen(str long)
+@ stdcall -import _lread(long ptr long)
+@ stdcall -import _lwrite(long ptr long)
 @ stub dprintf
 @ stdcall lstrcat(str str) lstrcatA
 @ stdcall lstrcatA(str str)

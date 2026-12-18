@@ -4736,3 +4736,229 @@ HRESULT WINAPI QueryIoRingCapabilities(IORING_CAPABILITIES *caps)
 
     return E_NOTIMPL;
 }
+
+
+/******************************************************************************
+ *           create_file_OF
+ *
+ * Wrapper for CreateFile that takes OF_* mode flags.
+ */
+static HANDLE create_file_OF( LPCSTR path, INT mode )
+{
+    DWORD access, sharing, creation;
+
+    if (mode & OF_CREATE)
+    {
+        creation = CREATE_ALWAYS;
+        access = GENERIC_READ | GENERIC_WRITE;
+    }
+    else
+    {
+        creation = OPEN_EXISTING;
+        switch(mode & 0x03)
+        {
+        case OF_READ:      access = GENERIC_READ; break;
+        case OF_WRITE:     access = GENERIC_WRITE; break;
+        case OF_READWRITE: access = GENERIC_READ | GENERIC_WRITE; break;
+        default:           access = 0; break;
+        }
+    }
+
+    switch(mode & 0x70)
+    {
+    case OF_SHARE_EXCLUSIVE:  sharing = 0; break;
+    case OF_SHARE_DENY_WRITE: sharing = FILE_SHARE_READ; break;
+    case OF_SHARE_DENY_READ:  sharing = FILE_SHARE_WRITE; break;
+    case OF_SHARE_DENY_NONE:
+    case OF_SHARE_COMPAT:
+    default:                  sharing = FILE_SHARE_READ | FILE_SHARE_WRITE; break;
+    }
+    return CreateFileA( path, access, sharing, NULL, creation, FILE_ATTRIBUTE_NORMAL, 0 );
+}
+
+/***********************************************************************
+ *           _hread   (kernelbase.@)
+ */
+LONG WINAPI _hread( HFILE hFile, LPVOID buffer, LONG count )
+{
+    return _lread( hFile, buffer, count );
+}
+
+/***********************************************************************
+ *           _hwrite   (kernelbase.@)
+ */
+LONG WINAPI _hwrite( HFILE handle, LPCSTR buffer, LONG count )
+{
+    DWORD result;
+    TRACE("%d %p %ld\n", handle, buffer, count );
+    if (!count)
+    {
+        /* Expand or truncate at current position */
+        if (!SetEndOfFile( LongToHandle(handle) )) return HFILE_ERROR;
+        return 0;
+    }
+    if (!WriteFile( LongToHandle(handle), buffer, count, &result, NULL ))
+        return HFILE_ERROR;
+    return result;
+}
+
+/***********************************************************************
+ *           _lclose   (kernelbase.@)
+ */
+HFILE WINAPI _lclose( HFILE hFile )
+{
+    TRACE("handle %d\n", hFile );
+    return CloseHandle( LongToHandle(hFile) ) ? 0 : HFILE_ERROR;
+}
+
+/***********************************************************************
+ *           _lcreat   (kernelbase.@)
+ */
+HFILE WINAPI _lcreat( LPCSTR path, INT attr )
+{
+    HANDLE hfile;
+    /* Mask off all flags not explicitly allowed by the doc */
+    attr &= FILE_ATTRIBUTE_READONLY | FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM;
+    TRACE("%s %02x\n", path, attr );
+    hfile = CreateFileA( path, GENERIC_READ | GENERIC_WRITE,
+                               FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
+                               CREATE_ALWAYS, attr, 0 );
+    return HandleToLong(hfile);
+}
+
+/***********************************************************************
+ *           _lopen   (kernelbase.@)
+ */
+HFILE WINAPI _lopen( LPCSTR path, INT mode )
+{
+    HANDLE hfile;
+    TRACE("(%s,%04x)\n", debugstr_a(path), mode );
+    hfile = create_file_OF( path, mode & ~OF_CREATE );
+    return HandleToLong(hfile);
+}
+
+/***********************************************************************
+ *           _lread   (kernelbase.@)
+ */
+UINT WINAPI _lread( HFILE handle, LPVOID buffer, UINT count )
+{
+    DWORD result;
+    if (!ReadFile( LongToHandle(handle), buffer, count, &result, NULL ))
+        return HFILE_ERROR;
+    return result;
+}
+
+/***********************************************************************
+ *           _llseek   (kernelbase.@)
+ */
+LONG WINAPI _llseek( HFILE hFile, LONG lOffset, INT nOrigin )
+{
+    return SetFilePointer( LongToHandle(hFile), lOffset, NULL, nOrigin );
+}
+
+/***********************************************************************
+ *           _lwrite   (kernelbase.@)
+ */
+UINT WINAPI _lwrite( HFILE hFile, LPCSTR buffer, UINT count )
+{
+    return (UINT)_hwrite( hFile, buffer, (LONG)count );
+}
+
+/***********************************************************************
+ *           FileTimeToDosDateTime   (kernelbase.@)
+ */
+BOOL WINAPI FileTimeToDosDateTime( const FILETIME *ft, WORD *fatdate, WORD *fattime )
+{
+    TIME_FIELDS fields;
+    LARGE_INTEGER time;
+    if (!fatdate || !fattime)
+    {
+        SetLastError( ERROR_INVALID_PARAMETER );
+        return FALSE;
+    }
+    time.u.LowPart  = ft->dwLowDateTime;
+    time.u.HighPart = ft->dwHighDateTime;
+    RtlTimeToTimeFields( &time, &fields );
+    if (fields.Year < 1980)
+    {
+        SetLastError( ERROR_INVALID_PARAMETER );
+        return FALSE;
+    }
+    *fattime = (fields.Hour << 11) + (fields.Minute << 5) + (fields.Second / 2);
+    *fatdate = ((fields.Year - 1980) << 9) + (fields.Month << 5) + fields.Day;
+    return TRUE;
+}
+
+/***********************************************************************
+ *           OpenFile   (kernelbase.@)
+ */
+HFILE WINAPI OpenFile( LPCSTR name, OFSTRUCT *ofs, UINT mode )
+{
+    HANDLE handle;
+    FILETIME filetime;
+    WORD filedatetime[2];
+    DWORD len;
+    if (!ofs) return HFILE_ERROR;
+    ofs->cBytes = sizeof(OFSTRUCT);
+    ofs->nErrCode = 0;
+    if (mode & OF_REOPEN) name = ofs->szPathName;
+    if (!name) return HFILE_ERROR;
+    TRACE("%s %04x\n", name, mode );
+    len = GetFullPathNameA( name, sizeof(ofs->szPathName), ofs->szPathName, NULL );
+    if (!len) goto error;
+    if (len >= sizeof(ofs->szPathName))
+    {
+        SetLastError(ERROR_INVALID_DATA);
+        goto error;
+    }
+    if (mode & OF_PARSE)
+    {
+        ofs->fFixedDisk = (GetDriveTypeA( ofs->szPathName ) != DRIVE_REMOVABLE);
+        return 0;
+    }
+    if (mode & OF_CREATE)
+    {
+        if ((handle = create_file_OF( name, mode )) == INVALID_HANDLE_VALUE)
+            goto error;
+    }
+    else
+    {
+        len = SearchPathA( NULL, name, NULL, sizeof(ofs->szPathName), ofs->szPathName, NULL );
+        if (!len) goto error;
+        if (len >= sizeof(ofs->szPathName))
+        {
+            SetLastError(ERROR_INVALID_DATA);
+            goto error;
+        }
+        if (mode & OF_DELETE)
+        {
+            if (!DeleteFileA( ofs->szPathName )) goto error;
+            return TRUE;
+        }
+        handle = LongToHandle(_lopen( ofs->szPathName, mode ));
+        if (handle == INVALID_HANDLE_VALUE) goto error;
+        GetFileTime( handle, NULL, NULL, &filetime );
+        FileTimeToDosDateTime( &filetime, &filedatetime[0], &filedatetime[1] );
+        if ((mode & OF_VERIFY) && (mode & OF_REOPEN))
+        {
+            if (ofs->Reserved1 != filedatetime[0] || ofs->Reserved2 != filedatetime[1] )
+            {
+                CloseHandle( handle );
+                SetLastError( ERROR_FILE_NOT_FOUND );
+                goto error;
+            }
+        }
+        ofs->Reserved1 = filedatetime[0];
+        ofs->Reserved2 = filedatetime[1];
+    }
+    if (mode & OF_EXIST)
+    {
+        CloseHandle( handle );
+        return TRUE;
+    }
+    return HandleToLong(handle);
+error:
+    ofs->nErrCode = GetLastError();
+    WARN("(%s): return = HFILE_ERROR error= %d\n", name, ofs->nErrCode );
+    return HFILE_ERROR;
+}

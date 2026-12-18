@@ -353,6 +353,7 @@
 @ stdcall ExpungeConsoleCommandHistoryW(wstr)
 @ stdcall FatalAppExitA(long str)
 @ stdcall FatalAppExitW(long wstr)
+@ stdcall FileTimeToDosDateTime(ptr ptr ptr)
 @ stdcall FileTimeToLocalFileTime(ptr ptr)
 @ stdcall FileTimeToSystemTime(ptr ptr)
 @ stdcall FillConsoleOutputAttribute(long long long long ptr)
@@ -1026,6 +1027,7 @@
 # @ stub OfferVirtualMemory
 @ stdcall OpenEventA(long long str)
 @ stdcall OpenEventW(long long wstr)
+@ stdcall OpenFile(str ptr long)
 @ stdcall OpenFileById(long ptr long long ptr long)
 @ stdcall OpenFileMappingFromApp(long long wstr)
 @ stdcall OpenFileMappingW(long long wstr)
@@ -1827,6 +1829,14 @@
 @ stdcall lstrcpynW(ptr wstr long) KERNELBASE_lstrcpynW
 @ stdcall lstrlen(str) KERNELBASE_lstrlenA
 @ stdcall lstrlenA(str) KERNELBASE_lstrlenA
+@ stdcall _hread(long ptr long)
+@ stdcall _hwrite(long ptr long)
+@ stdcall _lclose(long)
+@ stdcall _lcreat(str long)
+@ stdcall _llseek(long long long)
+@ stdcall _lopen(str long)
+@ stdcall _lread(long ptr long)
+@ stdcall _lwrite(long ptr long)
 @ stdcall lstrlenW(wstr) KERNELBASE_lstrlenW
 # @ stub time
 # @ stub wprintf

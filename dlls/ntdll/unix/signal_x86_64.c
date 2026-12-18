@@ -2579,8 +2579,16 @@ static void dump_write( int fd, const void *buf, size_t len )
     }
 }
 
+/* async-signal-safe raw memory dump */
+static void dump_raw( const char *path, const void *addr, unsigned int size )
+{
+    int fd = open( path, O_WRONLY | O_CREAT | O_TRUNC, 0666 );
+    if (fd < 0) return;
+    dump_write( fd, addr, size );
+    close( fd );
+}
 /* single-step (TF) trace ring used to find the jump source before the free-memory AV */
-#define EIP_RING_SIZE 1024
+#define EIP_RING_SIZE 65536
 static unsigned long eip_ring[EIP_RING_SIZE];
 static unsigned int eip_ring_pos;
 static unsigned long long eip_trace_steps;
@@ -2793,15 +2801,20 @@ static void segv_handler( int signal, siginfo_t *siginfo, void *sigcontext )
     }
     if (CS_sig(ucontext) != cs64_sel && rec.ExceptionCode == EXCEPTION_ACCESS_VIOLATION && eip_trace_on)
     {
+        unsigned int i, n = eip_ring_pos < EIP_RING_SIZE ? eip_ring_pos : EIP_RING_SIZE;
+        static int av_dump_idx;
+        if (n > 4096) n = 4096;
+        fprintf( stderr, "STEPAV: %llu steps, av at %p fault %p, last %u eips:\n",
+                 eip_trace_steps, rec.ExceptionAddress, (void *)rec.ExceptionInformation[1], n );
+        for (i = 0; i < n; i++)
+            fprintf( stderr, "STEP %08lx\n", eip_ring[(eip_ring_pos - n + i) & (EIP_RING_SIZE - 1)] );
+        fflush( stderr );
         {
-            unsigned int i, n = eip_ring_pos < EIP_RING_SIZE ? eip_ring_pos : EIP_RING_SIZE;
-            eip_trace_on = 0;
-            context.c.EFlags &= ~0x100;
-            fprintf( stderr, "STEPTRACE: %llu steps, av at %p, last %u eips:\n",
-                     eip_trace_steps, rec.ExceptionAddress, n );
-            for (i = 0; i < n; i++)
-                fprintf( stderr, "STEP %08lx\n", eip_ring[(eip_ring_pos - n + i) & (EIP_RING_SIZE - 1)] );
+            char path[128];
+            snprintf( path, sizeof(path), "/storage/emulated/0/soikano_av%u.bin", av_dump_idx++ );
+            dump_raw( path, (const void *)0x400000, 0x6f3000 );
         }
+        context.c.EFlags |= 0x100;  /* keep tracing through the AV */
     }
     if (handle_syscall_fault( ucontext, &rec, &context.c )) return;
     setup_raise_exception( ucontext, &rec, &context );
@@ -2833,6 +2846,7 @@ static void trap_handler( int signal, siginfo_t *siginfo, void *sigcontext )
                 if (!(eip_trace_steps % 1000000) && stall_dumps < 12)
                 {
                     unsigned int i, n = eip_ring_pos < EIP_RING_SIZE ? eip_ring_pos : EIP_RING_SIZE;
+                    if (n > 256) n = 256;
                     stall_dumps++;
                     fprintf( stderr, "STEPSTALL: %llu steps, eip %08lx esp %08lx, last %u eips:\n",
                              eip_trace_steps, RIP_sig(ucontext), (unsigned long)(RSP_sig(ucontext) & 0xffffffff), n );
@@ -2844,6 +2858,7 @@ static void trap_handler( int signal, siginfo_t *siginfo, void *sigcontext )
             EFL_sig(ucontext) |= 0x100;
         }
         else { unsigned int i, n = eip_ring_pos < EIP_RING_SIZE ? eip_ring_pos : EIP_RING_SIZE;
+            if (n > 4096) n = 4096;
             eip_trace_on = 0; fprintf( stderr, "STEPTRACE: step limit reached, last %u eips:\n", n );
             for (i = 0; i < n; i++) fprintf( stderr, "STEP %08lx\n", eip_ring[(eip_ring_pos - n + i) & (EIP_RING_SIZE - 1)] ); }
         leave_handler( ucontext );

@@ -2893,8 +2893,7 @@ static void trap_handler( int signal, siginfo_t *siginfo, void *sigcontext )
             {
                 unsigned int buf = (unsigned int)RAX_sig(ucontext);
                 unsigned int len = (unsigned int)RCX_sig(ucontext);
-                fprintf( stderr, "DECRYPT #%d eax=%08x ecx=%08x edx=%08x flag838514=%08x key8472b9=%08x
-",
+                fprintf( stderr, "DECRYPT #%d eax=%08x ecx=%08x edx=%08x flag838514=%08x key8472b9=%08x\n",
                          hook_calls, buf, len, (unsigned int)RDX_sig(ucontext),
                          *(volatile unsigned int *)0x838514, *(volatile unsigned int *)0x8472b9 );
                 hook_print( "DECRYPTBUF", buf, 32 );

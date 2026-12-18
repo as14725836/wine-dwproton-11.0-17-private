@@ -2777,7 +2777,7 @@ static void segv_handler( int signal, siginfo_t *siginfo, void *sigcontext )
         static int sti_done;
         dump_some_memory( &context.c, "/storage/emulated/0/soikano_dump.bin",
                           "/storage/emulated/0/soikano_maps.txt", &sti_done );
-        if (!eip_trace_on && getenv( "WINE_TF_TRACE" ))
+        if (!eip_trace_on)
         {
             eip_trace_on = 1;
             context.c.EFlags |= 0x100;  /* TF: single-step until the AV */
@@ -2793,7 +2793,6 @@ static void segv_handler( int signal, siginfo_t *siginfo, void *sigcontext )
     }
     if (CS_sig(ucontext) != cs64_sel && rec.ExceptionCode == EXCEPTION_ACCESS_VIOLATION && eip_trace_on)
     {
-        if ((ULONG_PTR)rec.ExceptionAddress >= 0x4080000 && (ULONG_PTR)rec.ExceptionAddress < 0x4090000)
         {
             unsigned int i, n = eip_ring_pos < EIP_RING_SIZE ? eip_ring_pos : EIP_RING_SIZE;
             eip_trace_on = 0;
@@ -2803,7 +2802,7 @@ static void segv_handler( int signal, siginfo_t *siginfo, void *sigcontext )
             for (i = 0; i < n; i++)
                 fprintf( stderr, "STEP %08lx\n", eip_ring[(eip_ring_pos - n + i) & (EIP_RING_SIZE - 1)] );
         }
-        else context.c.EFlags |= 0x100;  /* keep tracing across intermediate access violations */
+        }
     }
     if (handle_syscall_fault( ucontext, &rec, &context.c )) return;
     setup_raise_exception( ucontext, &rec, &context );
@@ -2845,7 +2844,9 @@ static void trap_handler( int signal, siginfo_t *siginfo, void *sigcontext )
             }
             EFL_sig(ucontext) |= 0x100;
         }
-        else { eip_trace_on = 0; fprintf( stderr, "STEPTRACE: step limit reached\n" ); }
+        else { unsigned int i, n = eip_ring_pos < EIP_RING_SIZE ? eip_ring_pos : EIP_RING_SIZE;
+            eip_trace_on = 0; fprintf( stderr, "STEPTRACE: step limit reached, last %u eips:\n", n );
+            for (i = 0; i < n; i++) fprintf( stderr, "STEP %08lx\n", eip_ring[(eip_ring_pos - n + i) & (EIP_RING_SIZE - 1)] ); }
         leave_handler( ucontext );
         return;
     }

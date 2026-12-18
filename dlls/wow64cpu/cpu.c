@@ -433,7 +433,7 @@ NTSTATUS WINAPI BTCpuResetToConsistentState( EXCEPTION_POINTERS *ptrs )
     if (context->SegCs == cs64_sel) return STATUS_SUCCESS;  /* exception in 64-bit code, nothing to do */
 
     copy_context_64to32( &wow_context, CONTEXT_I386_ALL, context );
-    wow_context.EFlags &= ~(0x100|0x40000);
+    /* keep TF for the single-step trace */
     BTCpuSetContext( GetCurrentThread(), GetCurrentProcess(), NULL, &wow_context );
 
     /* fixup context to pretend that we jumped to 64-bit mode */

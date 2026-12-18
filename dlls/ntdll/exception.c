@@ -320,6 +320,7 @@ NTSTATUS WINAPI dispatch_exception( EXCEPTION_RECORD *rec, CONTEXT *context )
                                        &fmbi, sizeof(fmbi), &flen ) && fmbi.State != MEM_COMMIT &&
                 InterlockedIncrement( &free_dumps ) <= 4)
             {
+                static const char hexd[] = "0123456789abcdef";
                 DWORD stk[144];
                 char sbuf[8 * 9 + 1];
                 SIZE_T sgot = 0, n, j, k, col;

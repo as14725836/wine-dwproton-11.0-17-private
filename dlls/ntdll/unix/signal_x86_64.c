@@ -2585,6 +2585,7 @@ static unsigned long eip_ring[EIP_RING_SIZE];
 static unsigned int eip_ring_pos;
 static unsigned long long eip_trace_steps;
 static int eip_trace_on;
+static int stall_dumps;
 
 static void dump_some_memory( const void *ctx, const char *binpath, const char *mapspath, int *done )
 {
@@ -2831,6 +2832,16 @@ static void trap_handler( int signal, siginfo_t *siginfo, void *sigcontext )
                 eip_ring[eip_ring_pos & (EIP_RING_SIZE - 1)] = RIP_sig(ucontext);
                 eip_ring_pos++;
                 eip_trace_steps++;
+                if (!(eip_trace_steps % 1000000) && stall_dumps < 12)
+                {
+                    unsigned int i, n = eip_ring_pos < EIP_RING_SIZE ? eip_ring_pos : EIP_RING_SIZE;
+                    stall_dumps++;
+                    fprintf( stderr, "STEPSTALL: %llu steps, eip %08lx esp %08lx, last %u eips:\n",
+                             eip_trace_steps, RIP_sig(ucontext), (unsigned long)(RSP_sig(ucontext) & 0xffffffff), n );
+                    for (i = 0; i < n; i++)
+                        fprintf( stderr, "STEP %08lx\n", eip_ring[(eip_ring_pos - n + i) & (EIP_RING_SIZE - 1)] );
+                    fflush( stderr );
+                }
             }
             EFL_sig(ucontext) |= 0x100;
         }

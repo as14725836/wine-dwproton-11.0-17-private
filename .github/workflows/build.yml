@@ -573,6 +573,8 @@ jobs:
           # 让 tag 指向本次构建的 commit，并把该 Release 设为 latest
           target_commitish: ${{ github.sha }}
           make_latest: true
+          # 显式声明非草稿，避免重建 tag 时 Release 停留在 draft
+          draft: false
           # 覆盖同名 tag（tag 已存在时不再报错）
           fail_on_unmatched_files: true
           body: |
@@ -608,6 +610,22 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
+      - name: 确保 Release 已正式发布
+        if: >
+          (github.ref == 'refs/heads/master' || github.ref == 'refs/heads/upgrade/dwproton-11.0-17')
+          && (github.event_name == 'push'
+              || (github.event_name == 'workflow_dispatch'
+                  && (github.event.inputs.build_type || 'wine-wow64') == 'wine-wow64'))
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          STATE=$(gh release view "$RELEASE_TAG" --json isDraft -q '.isDraft' 2>/dev/null || echo missing)
+          if [ "$STATE" = "true" ]; then
+            echo "Release $RELEASE_TAG 仍为草稿，改为正式发布"
+            gh release edit "$RELEASE_TAG" --draft=false --latest
+          else
+            echo "Release $RELEASE_TAG 状态: $STATE"
+          fi
       - name: Report unavailable artifact uploads
         if: always() && (steps.regression_artifact.outcome == 'failure' || steps.wine_artifact.outcome == 'failure')
         run: |

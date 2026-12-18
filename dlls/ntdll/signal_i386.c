@@ -159,6 +159,8 @@ NTSTATUS call_seh_handlers( EXCEPTION_RECORD *rec, CONTEXT *context )
         const char *fb = (const char *)(ULONG_PTR)context->Ebp - 0x10;
 
         if (context->Ebp > 0x10000 &&
+            context->Ebp >= (ULONG_PTR)NtCurrentTeb()->Tib.StackLimit + 0x100 &&
+            context->Ebp < (ULONG_PTR)NtCurrentTeb()->Tib.StackBase &&
             !NtReadVirtualMemory( NtCurrentProcess(), fb, ebpf, sizeof(ebpf), &fgot ) &&
             fgot == sizeof(ebpf))
         {

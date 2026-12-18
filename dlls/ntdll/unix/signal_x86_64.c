@@ -2854,6 +2854,8 @@ static void segv_handler( int signal, siginfo_t *siginfo, void *sigcontext )
         dump_safe( path, (const void *)0x40000000, 0x01000000 );
         snprintf( path, sizeof(path), "/storage/emulated/0/soikano_stack%u.bin", av_dump_idx );
         dump_safe( path, (const void *)0x0102b000, 0x5000 );
+        snprintf( path, sizeof(path), "/storage/emulated/0/soikano_mod%u.bin", av_dump_idx );
+        dump_safe( path, (const void *)0x10000000, 0x8000 );
         av_dump_idx++;
         fprintf( stderr, "AVDUMP: %s at %p fault %p\n", path, rec.ExceptionAddress,
                  (void *)rec.ExceptionInformation[1] );

@@ -2587,6 +2587,24 @@ static void dump_raw( const char *path, const void *addr, unsigned int size )
     dump_write( fd, addr, size );
     close( fd );
 }
+/* page-walking dump that tolerates unmapped pages (write() returns EFAULT) */
+static void dump_safe( const char *path, const void *addr, unsigned int size )
+{
+    static const char zeros[4096];
+    unsigned int off = 0;
+    int fd = open( path, O_WRONLY | O_CREAT | O_TRUNC, 0666 );
+    if (fd < 0) return;
+    while (off < size)
+    {
+        unsigned int len = size - off;
+        ssize_t r;
+        if (len > sizeof(zeros)) len = sizeof(zeros);
+        r = write( fd, (const char *)addr + off, len );
+        if (r != (ssize_t)len) write( fd, zeros, len );
+        off += len;
+    }
+    close( fd );
+}
 /* single-step (TF) trace ring used to find the jump source before the free-memory AV */
 #define EIP_RING_SIZE 65536
 static unsigned long eip_ring[EIP_RING_SIZE];
@@ -2816,8 +2834,11 @@ static void segv_handler( int signal, siginfo_t *siginfo, void *sigcontext )
                 fprintf( stderr, "STEP %08lx\n", eip_ring[(eip_ring_pos - n + i) & (EIP_RING_SIZE - 1)] );
             fflush( stderr );
         }
-        snprintf( path, sizeof(path), "/storage/emulated/0/soikano_av%u.bin", av_dump_idx++ );
+        snprintf( path, sizeof(path), "/storage/emulated/0/soikano_av%u.bin", av_dump_idx );
         dump_raw( path, (const void *)0x400000, 0x6f3000 );
+        snprintf( path, sizeof(path), "/storage/emulated/0/soikano_priv%u.bin", av_dump_idx );
+        dump_safe( path, (const void *)0x04080000, 0x100000 );
+        av_dump_idx++;
         fprintf( stderr, "AVDUMP: %s at %p fault %p\n", path, rec.ExceptionAddress,
                  (void *)rec.ExceptionInformation[1] );
     }

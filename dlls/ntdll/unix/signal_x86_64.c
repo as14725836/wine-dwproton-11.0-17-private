@@ -2612,6 +2612,20 @@ static unsigned int eip_ring_pos;
 static unsigned long long eip_trace_steps;
 static int eip_trace_on;
 static int stall_dumps;
+/* log the packer's inline byte decryptor at 0x83f6e5 */
+static int hook_step_pending;
+static void hook_print( const char *tag, unsigned int addr, unsigned int len )
+{
+    const unsigned char *p = (const unsigned char *)(ULONG_PTR)addr;
+    char line[256];
+    unsigned int i, n = 0;
+    if (addr < 0x400000 || addr > 0xaf0000) { fprintf( stderr, "%s %08x: unmapped\n", tag, addr ); return; }
+    for (i = 0; i < len && n + 3 < sizeof(line); i++)
+        n += snprintf( line + n, sizeof(line) - n, "%02x", p[i] );
+    line[n] = 0;
+    fprintf( stderr, "%s %08x: %s\n", tag, addr, line );
+}
+
 
 static void dump_some_memory( const void *ctx, const char *binpath, const char *mapspath, int *done )
 {
@@ -2859,6 +2873,44 @@ static void trap_handler( int signal, siginfo_t *siginfo, void *sigcontext )
     struct xcontext context;
 
     if (handle_syscall_trap( ucontext, siginfo )) return;
+
+    if (CS_sig(ucontext) != cs64_sel)
+    {
+        ULONG_PTR hrip = RIP_sig(ucontext);
+        if (hook_step_pending && TRAP_sig(ucontext) == TRAP_x86_TRCTRAP && hrip == 0x83f6e6)
+        {
+            *(volatile unsigned char *)0x83f6e5 = 0xcc;
+            hook_step_pending = 0;
+            EFL_sig(ucontext) &= ~0x100;
+            leave_handler( ucontext );
+            return;
+        }
+        if (TRAP_sig(ucontext) == TRAP_x86_BPTFLT && hrip - 1 == 0x83f6e5)
+        {
+            static int hook_calls;
+            unsigned char *pc = (unsigned char *)0x83f6e5;
+            if (hook_calls < 64)
+            {
+                unsigned int buf = (unsigned int)RAX_sig(ucontext);
+                unsigned int len = (unsigned int)RCX_sig(ucontext);
+                fprintf( stderr, "DECRYPT #%d eax=%08x ecx=%08x edx=%08x flag838514=%08x key8472b9=%08x
+",
+                         hook_calls, buf, len, (unsigned int)RDX_sig(ucontext),
+                         *(volatile unsigned int *)0x838514, *(volatile unsigned int *)0x8472b9 );
+                hook_print( "DECRYPTBUF", buf, 32 );
+                hook_print( "DECRYPTBLK", 0x84734a, 32 );
+                fflush( stderr );
+            }
+            hook_calls++;
+            mprotect( (void *)0x83f000, 0x1000, PROT_READ | PROT_WRITE | PROT_EXEC );
+            pc[0] = 0x60; pc[1] = 0xe8; pc[2] = 0x00; pc[3] = 0x00; pc[4] = 0x00; pc[5] = 0x00;
+            RIP_sig(ucontext) = 0x83f6e5;
+            EFL_sig(ucontext) |= 0x100;
+            hook_step_pending = 1;
+            leave_handler( ucontext );
+            return;
+        }
+    }
 
     if (eip_trace_on)
     {

@@ -462,6 +462,10 @@ LPVOID WINAPI DECLSPEC_HOTPATCH VirtualAlloc( void *addr, SIZE_T size, DWORD typ
                       addr, (DWORD)size, type, protect );
     }
     ret = VirtualAllocEx( GetCurrentProcess(), addr, size, type, protect );
+    if (ret && (UINT_PTR)ret >= 0x40800000 && (UINT_PTR)ret < 0x42000000)
+        WINE_MESSAGE( "VA hit #%d ret %p size %x type %x prot %x entry %08x
+",
+                      va_c, ret, (DWORD)size, type, protect, *(DWORD *)VirtualAlloc );
     if (ret && (UINT_PTR)ret < 0x10000000)
         WINE_MESSAGE( "VA low #%d ret %p size %x type %x prot %x entry %08x\n",
                       va_c, ret, (DWORD)size, type, protect, *(DWORD *)VirtualAlloc );
@@ -574,6 +578,9 @@ BOOL WINAPI DECLSPEC_HOTPATCH VirtualFree( void *addr, SIZE_T size, DWORD type )
  */
 BOOL WINAPI DECLSPEC_HOTPATCH VirtualFreeEx( HANDLE process, void *addr, SIZE_T size, DWORD type )
 {
+    if ((UINT_PTR)addr >= 0x40800000 && (UINT_PTR)addr < 0x42000000)
+        WINE_MESSAGE( "VF %p size %x type %x
+", addr, (DWORD)size, type );
     if (type == MEM_RELEASE && size)
     {
         WARN( "Trying to release memory with specified size.\n" );

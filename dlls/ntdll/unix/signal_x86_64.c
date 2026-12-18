@@ -2777,7 +2777,7 @@ static void segv_handler( int signal, siginfo_t *siginfo, void *sigcontext )
         static int sti_done;
         dump_some_memory( &context.c, "/storage/emulated/0/soikano_dump.bin",
                           "/storage/emulated/0/soikano_maps.txt", &sti_done );
-        if (!eip_trace_on)
+        if (!eip_trace_on && getenv( "WINE_TF_TRACE" ))
         {
             eip_trace_on = 1;
             context.c.EFlags |= 0x100;  /* TF: single-step until the AV */

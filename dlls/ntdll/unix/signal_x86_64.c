@@ -2802,7 +2802,6 @@ static void segv_handler( int signal, siginfo_t *siginfo, void *sigcontext )
             for (i = 0; i < n; i++)
                 fprintf( stderr, "STEP %08lx\n", eip_ring[(eip_ring_pos - n + i) & (EIP_RING_SIZE - 1)] );
         }
-        }
     }
     if (handle_syscall_fault( ucontext, &rec, &context.c )) return;
     setup_raise_exception( ucontext, &rec, &context );

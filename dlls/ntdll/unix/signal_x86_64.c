@@ -2855,6 +2855,23 @@ static void segv_handler( int signal, siginfo_t *siginfo, void *sigcontext )
     {
         static int av_dump_idx;
         char path[128];
+        WOW_TEB *wow_teb = get_wow_teb( NtCurrentTeb() );
+        unsigned int esp32 = (unsigned int)RSP_sig(ucontext);
+        fprintf( stderr, "AV32: eip=%08x esp=%08x ebp=%08x eax=%08x ebx=%08x ecx=%08x edx=%08x esi=%08x edi=%08x efl=%08x cs=%04x\n",
+                 (unsigned int)RIP_sig(ucontext), esp32, (unsigned int)RBP_sig(ucontext),
+                 (unsigned int)RAX_sig(ucontext), (unsigned int)RBX_sig(ucontext),
+                 (unsigned int)RCX_sig(ucontext), (unsigned int)RDX_sig(ucontext),
+                 (unsigned int)RSI_sig(ucontext), (unsigned int)RDI_sig(ucontext),
+                 (unsigned int)EFL_sig(ucontext), (unsigned)CS_sig(ucontext) );
+        if (wow_teb)
+            fprintf( stderr, "AV32TEB: self=%08x exc_list=%08x stack_base=%08x stack_limit=%08x\n",
+                     (unsigned int)wow_teb->Tib.Self, (unsigned int)wow_teb->Tib.ExceptionList,
+                     (unsigned int)wow_teb->Tib.StackBase, (unsigned int)wow_teb->Tib.StackLimit );
+        fprintf( stderr, "AV64TEB: stack_base=%p stack_limit=%p\n",
+                 NtCurrentTeb()->Tib.StackBase, NtCurrentTeb()->Tib.StackLimit );
+        fflush( stderr );
+        snprintf( path, sizeof(path), "/storage/emulated/0/soikano_esp%u.bin", av_dump_idx );
+        dump_safe( path, (const void *)(ULONG_PTR)((esp32 & ~0xfffu) - 0x4000), 0x8000 );
         snprintf( path, sizeof(path), "/storage/emulated/0/soikano_avmap%u.txt", av_dump_idx );
         dump_maps_to( path );
         snprintf( path, sizeof(path), "/storage/emulated/0/soikano_eip%u.bin", av_dump_idx );

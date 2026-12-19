@@ -2915,6 +2915,18 @@ static void trap_handler( int signal, siginfo_t *siginfo, void *sigcontext )
         }
     }
 
+    if (!eip_trace_on && CS_sig(ucontext) != cs64_sel &&
+        (ULONG_PTR)RIP_sig(ucontext) == 0x409017d)
+    {
+        eip_trace_on = 1;
+        eip_trace_steps = 0;
+        eip_ring_pos = 0;
+        fprintf( stderr, "STEPTRACE2: enabled at %08lx\n", (unsigned long)RIP_sig(ucontext) );
+        EFL_sig(ucontext) |= 0x100;
+        leave_handler( ucontext );
+        return;
+    }
+
     if (eip_trace_on)
     {
         if (eip_trace_steps < 200000000)

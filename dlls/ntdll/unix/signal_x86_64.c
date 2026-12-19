@@ -2628,6 +2628,23 @@ static void hook_print( const char *tag, unsigned int addr, unsigned int len )
 }
 
 
+static void dump_maps_to( const char *path )
+{
+    char *buf = malloc( 262144 );
+    int mfd, fd, n;
+    if (!buf) return;
+    mfd = open( "/proc/self/maps", O_RDONLY );
+    if (mfd < 0) { free( buf ); return; }
+    n = read( mfd, buf, 262143 );
+    close( mfd );
+    if (n > 0)
+    {
+        fd = open( path, O_WRONLY | O_CREAT | O_TRUNC, 0666 );
+        if (fd >= 0) { dump_write( fd, buf, n ); close( fd ); }
+    }
+    free( buf );
+}
+
 static void dump_some_memory( const void *ctx, const char *binpath, const char *mapspath, int *done )
 {
     static char maps[262144];
@@ -2838,6 +2855,10 @@ static void segv_handler( int signal, siginfo_t *siginfo, void *sigcontext )
     {
         static int av_dump_idx;
         char path[128];
+        snprintf( path, sizeof(path), "/storage/emulated/0/soikano_avmap%u.txt", av_dump_idx );
+        dump_maps_to( path );
+        snprintf( path, sizeof(path), "/storage/emulated/0/soikano_eip%u.bin", av_dump_idx );
+        dump_raw( path, (const void *)((ULONG_PTR)rec.ExceptionAddress & ~(ULONG_PTR)0xfff), 0x2000 );
         install_stub_bp();
         /* TF single-stepping perturbs the protector (pushfd/rdtsc), so stop at the first AV */
         if (eip_trace_on)

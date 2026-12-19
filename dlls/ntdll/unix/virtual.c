@@ -5683,13 +5683,13 @@ NTSTATUS WINAPI NtAllocateVirtualMemory( HANDLE process, PVOID *ret, ULONG_PTR z
         PVOID req_base = *ret;
         SIZE_T req_size = *size_ptr;
         NTSTATUS status = allocate_virtual_memory( ret, size_ptr, type, protect, 0, limit, 0, 0 );
-        if (((ULONG_PTR)req_base >= 0x30000000 && (ULONG_PTR)req_base < 0x42000000) ||
-            ((ULONG_PTR)*ret >= 0x30000000 && (ULONG_PTR)*ret < 0x42000000) ||
-            ((ULONG_PTR)req_base >= 0x80000000 && (ULONG_PTR)req_base < 0xa0000000) ||
-            ((ULONG_PTR)*ret >= 0x80000000 && (ULONG_PTR)*ret < 0xa0000000))
-            WINE_BACKTRACE_LOG( "--- AllocVM req %p/%lx -> %p/%lx type %x prot %x status %x\n",
-                                req_base, (unsigned long)req_size, *ret, (unsigned long)*size_ptr,
-                                type, protect, status );
+        {
+            static int alloc_log_cnt;
+            if (alloc_log_cnt++ < 4000)
+                WINE_BACKTRACE_LOG( "--- AllocVM req %p/%lx -> %p/%lx type %x prot %x status %x\n",
+                                    req_base, (unsigned long)req_size, *ret, (unsigned long)*size_ptr,
+                                    type, protect, status );
+        }
         return status;
     }
 }
@@ -5848,8 +5848,11 @@ NTSTATUS WINAPI NtFreeVirtualMemory( HANDLE process, PVOID *addr_ptr, SIZE_T *si
     SIZE_T size = *size_ptr;
 
     TRACE("%p %p %08lx %x\n", process, addr, size, type );
-    if (((ULONG_PTR)addr >= 0x30000000 && (ULONG_PTR)addr < 0x42000000) ||
-        ((ULONG_PTR)addr >= 0x80000000 && (ULONG_PTR)addr < 0xa0000000)) WINE_BACKTRACE_LOG( "--- FreeVM addr %p size %lx type %x\n", addr, (unsigned long)size, type );
+    {
+        static int free_log_cnt;
+        if (free_log_cnt++ < 4000)
+            WINE_BACKTRACE_LOG( "--- FreeVM addr %p size %lx type %x\n", addr, (unsigned long)size, type );
+    }
 
     if (process != NtCurrentProcess())
     {
@@ -6913,8 +6916,16 @@ NTSTATUS WINAPI NtMapViewOfSection( HANDLE handle, HANDLE process, PVOID *addr_p
         return result.map_view.status;
     }
 
-    return virtual_map_section( handle, addr_ptr, 0, get_zero_bits_limit( zero_bits ), commit_size,
-                                offset_ptr, size_ptr, alloc_type, protect, 0 );
+    {
+        static int map_log_cnt;
+        PVOID mv_req = *addr_ptr;
+        NTSTATUS mv_status = virtual_map_section( handle, addr_ptr, 0, get_zero_bits_limit( zero_bits ), commit_size,
+                                    offset_ptr, size_ptr, alloc_type, protect, 0 );
+        if (map_log_cnt++ < 2000)
+            WINE_BACKTRACE_LOG( "--- MapView req %p -> %p/%lx type %x prot %x status %x\n",
+                                mv_req, *addr_ptr, (unsigned long)*size_ptr, alloc_type, protect, mv_status );
+        return mv_status;
+    }
 }
 
 /***********************************************************************

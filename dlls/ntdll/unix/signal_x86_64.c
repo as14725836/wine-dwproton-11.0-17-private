@@ -2986,6 +2986,22 @@ static void trap_handler( int signal, siginfo_t *siginfo, void *sigcontext )
                 fflush( stderr );
             }
             hook_calls++;
+            /* the module-unload path calls the decryptor unconditionally; if the blob is
+               already a plain PE (the load path's re-encrypt was skipped by an exception
+               longjmp), emulate an immediate return instead of corrupting it */
+            if ((unsigned int)RAX_sig(ucontext) == 0x84734a &&
+                *(volatile unsigned short *)(ULONG_PTR)0x84734a == 0x5a4d)
+            {
+                unsigned long sp = RSP_sig(ucontext);
+                unsigned int ret = *(unsigned int *)(ULONG_PTR)(sp & 0xffffffff);
+                fprintf( stderr, "DECRYPTSKIP: blob 84734a already MZ, emulate ret to %08x
+", ret );
+                fflush( stderr );
+                RIP_sig(ucontext) = ret;
+                RSP_sig(ucontext) = (sp & ~(unsigned long)0xffffffff) | ((sp + 4) & 0xffffffff);
+                leave_handler( ucontext );
+                return;
+            }
             mprotect( (void *)0x83f000, 0x1000, PROT_READ | PROT_WRITE | PROT_EXEC );
             pc[0] = 0x60; pc[1] = 0xe8; pc[2] = 0x00; pc[3] = 0x00; pc[4] = 0x00; pc[5] = 0x00;
             RIP_sig(ucontext) = 0x83f6e5;

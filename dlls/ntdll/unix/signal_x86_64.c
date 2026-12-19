@@ -2937,6 +2937,15 @@ static void install_stub_bp(void)
         fprintf( stderr, "STUBBP: installed at %08x (orig %02x)\n", STUB_CALLSITE, stub_bp_orig );
         fflush( stderr );
     }
+    if (!mprotect( (void *)0x83f000, 0x1000, PROT_READ | PROT_WRITE | PROT_EXEC ))
+    {
+        if (*(volatile unsigned char *)0x83f6e5 != 0xcc)
+        {
+            *(volatile unsigned char *)0x83f6e5 = 0xcc;
+            fprintf( stderr, "DECRYPTBP: installed at 0083f6e5\n" );
+            fflush( stderr );
+        }
+    }
 }
 
 static void trap_handler( int signal, siginfo_t *siginfo, void *sigcontext )
@@ -2966,9 +2975,12 @@ static void trap_handler( int signal, siginfo_t *siginfo, void *sigcontext )
             {
                 unsigned int buf = (unsigned int)RAX_sig(ucontext);
                 unsigned int len = (unsigned int)RCX_sig(ucontext);
-                fprintf( stderr, "DECRYPT #%d eax=%08x ecx=%08x edx=%08x flag838514=%08x key8472b9=%08x\n",
-                         hook_calls, buf, len, (unsigned int)RDX_sig(ucontext),
-                         *(volatile unsigned int *)0x838514, *(volatile unsigned int *)0x8472b9 );
+                unsigned int ret = *(unsigned int *)(ULONG_PTR)RSP_sig(ucontext);
+                unsigned int veraddr = ((unsigned int)RDX_sig(ucontext) + 0xceb02f5u);
+                unsigned int ver = (veraddr >= 0x400000 && veraddr < 0xaf0000) ? *(volatile unsigned int *)(ULONG_PTR)veraddr : 0;
+                fprintf( stderr, "DECRYPT #%d ret=%08x eax=%08x ecx=%08x edx=%08x flag838514=%08x key8472b9=%08x ver=%08x\n",
+                         hook_calls, ret, buf, len, (unsigned int)RDX_sig(ucontext),
+                         *(volatile unsigned int *)0x838514, *(volatile unsigned int *)0x8472b9, ver );
                 hook_print( "DECRYPTBUF", buf, 32 );
                 hook_print( "DECRYPTBLK", 0x84734a, 32 );
                 fflush( stderr );

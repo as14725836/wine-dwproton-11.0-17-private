@@ -5684,7 +5684,9 @@ NTSTATUS WINAPI NtAllocateVirtualMemory( HANDLE process, PVOID *ret, ULONG_PTR z
         SIZE_T req_size = *size_ptr;
         NTSTATUS status = allocate_virtual_memory( ret, size_ptr, type, protect, 0, limit, 0, 0 );
         if (((ULONG_PTR)req_base >= 0x30000000 && (ULONG_PTR)req_base < 0x42000000) ||
-            ((ULONG_PTR)*ret >= 0x30000000 && (ULONG_PTR)*ret < 0x42000000))
+            ((ULONG_PTR)*ret >= 0x30000000 && (ULONG_PTR)*ret < 0x42000000) ||
+            ((ULONG_PTR)req_base >= 0x80000000 && (ULONG_PTR)req_base < 0xa0000000) ||
+            ((ULONG_PTR)*ret >= 0x80000000 && (ULONG_PTR)*ret < 0xa0000000))
             WINE_BACKTRACE_LOG( "--- AllocVM req %p/%lx -> %p/%lx type %x prot %x status %x\n",
                                 req_base, (unsigned long)req_size, *ret, (unsigned long)*size_ptr,
                                 type, protect, status );
@@ -5846,7 +5848,8 @@ NTSTATUS WINAPI NtFreeVirtualMemory( HANDLE process, PVOID *addr_ptr, SIZE_T *si
     SIZE_T size = *size_ptr;
 
     TRACE("%p %p %08lx %x\n", process, addr, size, type );
-    if ((ULONG_PTR)addr >= 0x30000000 && (ULONG_PTR)addr < 0x42000000) WINE_BACKTRACE_LOG( "--- FreeVM addr %p size %lx type %x\n", addr, (unsigned long)size, type );
+    if (((ULONG_PTR)addr >= 0x30000000 && (ULONG_PTR)addr < 0x42000000) ||
+        ((ULONG_PTR)addr >= 0x80000000 && (ULONG_PTR)addr < 0xa0000000)) WINE_BACKTRACE_LOG( "--- FreeVM addr %p size %lx type %x\n", addr, (unsigned long)size, type );
 
     if (process != NtCurrentProcess())
     {

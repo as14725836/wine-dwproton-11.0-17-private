@@ -2614,6 +2614,7 @@ static int eip_trace_on;
 static int stall_dumps;
 /* log the packer's inline byte decryptor at 0x83f6e5 */
 static int hook_step_pending;
+static int rearm_count;
 static void hook_print( const char *tag, unsigned int addr, unsigned int len )
 {
     const unsigned char *p = (const unsigned char *)(ULONG_PTR)addr;
@@ -2851,6 +2852,16 @@ static void segv_handler( int signal, siginfo_t *siginfo, void *sigcontext )
                 fprintf( stderr, "STEP %08lx\n", eip_ring[(eip_ring_pos - n + i) & (EIP_RING_SIZE - 1)] );
             fflush( stderr );
         }
+        else if (rearm_count < 2)
+        {
+            rearm_count++;
+            eip_trace_on = 1;
+            eip_trace_steps = 0;
+            eip_ring_pos = 0;
+            context.c.EFlags |= 0x100;
+            fprintf( stderr, "STEPREARM #%d after av at %p\n", rearm_count, rec.ExceptionAddress );
+            fflush( stderr );
+        }
         snprintf( path, sizeof(path), "/storage/emulated/0/soikano_av%u.bin", av_dump_idx );
         dump_raw( path, (const void *)0x400000, 0x6f3000 );
         snprintf( path, sizeof(path), "/storage/emulated/0/soikano_priv%u.bin", av_dump_idx );
@@ -2876,15 +2887,16 @@ static void segv_handler( int signal, siginfo_t *siginfo, void *sigcontext )
 static int stub_bp_installed;
 static unsigned char stub_bp_orig;
 
+#define STUB_CALLSITE 0x100011ff
 static void install_stub_bp(void)
 {
-    if (mprotect( (void *)0x4090000, 0x1000, PROT_READ | PROT_WRITE | PROT_EXEC )) return;
-    if (!stub_bp_installed) stub_bp_orig = *(volatile unsigned char *)0x409017d;
+    if (mprotect( (void *)0x10001000, 0x1000, PROT_READ | PROT_WRITE | PROT_EXEC )) return;
+    if (!stub_bp_installed) stub_bp_orig = *(volatile unsigned char *)STUB_CALLSITE;
     stub_bp_installed = 1;
-    if (*(volatile unsigned char *)0x409017d != 0xcc)
+    if (*(volatile unsigned char *)STUB_CALLSITE != 0xcc)
     {
-        *(volatile unsigned char *)0x409017d = 0xcc;
-        fprintf( stderr, "STUBBP: installed at 409017d (orig %02x)\n", stub_bp_orig );
+        *(volatile unsigned char *)STUB_CALLSITE = 0xcc;
+        fprintf( stderr, "STUBBP: installed at %08x (orig %02x)\n", STUB_CALLSITE, stub_bp_orig );
         fflush( stderr );
     }
 }
@@ -2935,14 +2947,14 @@ static void trap_handler( int signal, siginfo_t *siginfo, void *sigcontext )
     }
 
     if (CS_sig(ucontext) != cs64_sel && TRAP_sig(ucontext) == TRAP_x86_BPTFLT &&
-        (ULONG_PTR)RIP_sig(ucontext) - 1 == 0x409017d)
+        (ULONG_PTR)RIP_sig(ucontext) - 1 == STUB_CALLSITE)
     {
-        *(volatile unsigned char *)0x409017d = stub_bp_orig;
-        RIP_sig(ucontext) = 0x409017d;
+        *(volatile unsigned char *)STUB_CALLSITE = stub_bp_orig;
+        RIP_sig(ucontext) = STUB_CALLSITE;
         eip_trace_on = 1;
         eip_trace_steps = 0;
         eip_ring_pos = 0;
-        fprintf( stderr, "STEPTRACE4: stub bp hit at 409017d, tracing\n" );
+        fprintf( stderr, "STEPTRACE4: callsite bp hit at %08x, tracing\n", STUB_CALLSITE );
         EFL_sig(ucontext) |= 0x100;
         leave_handler( ucontext );
         return;

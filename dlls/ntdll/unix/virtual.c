@@ -5950,7 +5950,11 @@ NTSTATUS WINAPI NtProtectVirtualMemory( HANDLE process, PVOID *addr_ptr, SIZE_T 
     DWORD old;
 
     TRACE("%p %p %08lx %08x\n", process, addr, size, new_prot );
-    if ((ULONG_PTR)addr >= 0x30000000 && (ULONG_PTR)addr < 0x42000000) WINE_BACKTRACE_LOG( "--- ProtectVM addr %p size %lx new %x\n", addr, (unsigned long)size, new_prot );
+    {
+        static int prot_log_cnt;
+        if (prot_log_cnt++ < 3000)
+            WINE_BACKTRACE_LOG( "--- ProtectVM addr %p size %lx new %x\n", addr, (unsigned long)size, new_prot );
+    }
 
     vprot = 0;
     if (!old_prot)

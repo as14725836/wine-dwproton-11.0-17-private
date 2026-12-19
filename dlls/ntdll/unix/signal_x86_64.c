@@ -2716,6 +2716,8 @@ static void dump_some_memory( const void *ctx, const char *binpath, const char *
  *
  * Handler for SIGSEGV and related errors.
  */
+static void install_stub_bp(void);
+
 static void segv_handler( int signal, siginfo_t *siginfo, void *sigcontext )
 {
     ucontext_t *ucontext = sigcontext;
@@ -2835,6 +2837,7 @@ static void segv_handler( int signal, siginfo_t *siginfo, void *sigcontext )
     {
         static int av_dump_idx;
         char path[128];
+        install_stub_bp();
         /* TF single-stepping perturbs the protector (pushfd/rdtsc), so stop at the first AV */
         if (eip_trace_on)
         {
@@ -2870,6 +2873,22 @@ static void segv_handler( int signal, siginfo_t *siginfo, void *sigcontext )
  *
  * Handler for SIGTRAP.
  */
+static int stub_bp_installed;
+static unsigned char stub_bp_orig;
+
+static void install_stub_bp(void)
+{
+    if (mprotect( (void *)0x4090000, 0x1000, PROT_READ | PROT_WRITE | PROT_EXEC )) return;
+    if (!stub_bp_installed) stub_bp_orig = *(volatile unsigned char *)0x409017d;
+    stub_bp_installed = 1;
+    if (*(volatile unsigned char *)0x409017d != 0xcc)
+    {
+        *(volatile unsigned char *)0x409017d = 0xcc;
+        fprintf( stderr, "STUBBP: installed at 409017d (orig %02x)\n", stub_bp_orig );
+        fflush( stderr );
+    }
+}
+
 static void trap_handler( int signal, siginfo_t *siginfo, void *sigcontext )
 {
     ucontext_t *ucontext = init_handler( sigcontext );
@@ -2915,13 +2934,15 @@ static void trap_handler( int signal, siginfo_t *siginfo, void *sigcontext )
         }
     }
 
-    if (!eip_trace_on && CS_sig(ucontext) != cs64_sel &&
-        (ULONG_PTR)RIP_sig(ucontext) == 0x409017d)
+    if (CS_sig(ucontext) != cs64_sel && TRAP_sig(ucontext) == TRAP_x86_BPTFLT &&
+        (ULONG_PTR)RIP_sig(ucontext) - 1 == 0x409017d)
     {
+        *(volatile unsigned char *)0x409017d = stub_bp_orig;
+        RIP_sig(ucontext) = 0x409017d;
         eip_trace_on = 1;
         eip_trace_steps = 0;
         eip_ring_pos = 0;
-        fprintf( stderr, "STEPTRACE2: enabled at %08lx\n", (unsigned long)RIP_sig(ucontext) );
+        fprintf( stderr, "STEPTRACE4: stub bp hit at 409017d, tracing\n" );
         EFL_sig(ucontext) |= 0x100;
         leave_handler( ucontext );
         return;

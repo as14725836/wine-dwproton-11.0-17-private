@@ -2994,8 +2994,7 @@ static void trap_handler( int signal, siginfo_t *siginfo, void *sigcontext )
             {
                 unsigned long sp = RSP_sig(ucontext);
                 unsigned int ret = *(unsigned int *)(ULONG_PTR)(sp & 0xffffffff);
-                fprintf( stderr, "DECRYPTSKIP: blob 84734a already MZ, emulate ret to %08x
-", ret );
+                fprintf( stderr, "DECRYPTSKIP: blob 84734a already MZ, emulate ret to %08x\n", ret );
                 fflush( stderr );
                 RIP_sig(ucontext) = ret;
                 RSP_sig(ucontext) = (sp & ~(unsigned long)0xffffffff) | ((sp + 4) & 0xffffffff);

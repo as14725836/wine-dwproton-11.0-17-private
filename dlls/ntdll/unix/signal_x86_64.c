@@ -2926,17 +2926,10 @@ static int stub_bp_installed;
 static unsigned char stub_bp_orig;
 
 #define STUB_CALLSITE 0x100011ff
+static int decrypt_bp_done;   /* hook removed, original code byte restored */
 static void install_stub_bp(void)
 {
-    if (mprotect( (void *)0x10001000, 0x1000, PROT_READ | PROT_WRITE | PROT_EXEC )) return;
-    if (!stub_bp_installed) stub_bp_orig = *(volatile unsigned char *)STUB_CALLSITE;
-    stub_bp_installed = 1;
-    if (*(volatile unsigned char *)STUB_CALLSITE != 0xcc)
-    {
-        *(volatile unsigned char *)STUB_CALLSITE = 0xcc;
-        fprintf( stderr, "STUBBP: installed at %08x (orig %02x)\n", STUB_CALLSITE, stub_bp_orig );
-        fflush( stderr );
-    }
+    if (decrypt_bp_done) return;
     if (!mprotect( (void *)0x83f000, 0x1000, PROT_READ | PROT_WRITE | PROT_EXEC ))
     {
         if (*(volatile unsigned char *)0x83f6e5 != 0xcc)
@@ -2961,7 +2954,10 @@ static void trap_handler( int signal, siginfo_t *siginfo, void *sigcontext )
         ULONG_PTR hrip = RIP_sig(ucontext);
         if (hook_step_pending && TRAP_sig(ucontext) == TRAP_x86_TRCTRAP && hrip == 0x83f6e6)
         {
-            *(volatile unsigned char *)0x83f6e5 = 0xcc;
+            /* hook is one-shot: restore the original pushad byte and leave the image clean */
+            *(volatile unsigned char *)0x83f6e5 = 0x60;
+            mprotect( (void *)0x83f000, 0x1000, PROT_READ | PROT_EXEC );
+            decrypt_bp_done = 1;
             hook_step_pending = 0;
             EFL_sig(ucontext) &= ~0x100;
             leave_handler( ucontext );
@@ -2996,6 +2992,9 @@ static void trap_handler( int signal, siginfo_t *siginfo, void *sigcontext )
                 unsigned int ret = *(unsigned int *)(ULONG_PTR)(sp & 0xffffffff);
                 fprintf( stderr, "DECRYPTSKIP: blob 84734a already MZ, emulate ret to %08x\n", ret );
                 fflush( stderr );
+                *(volatile unsigned char *)0x83f6e5 = 0x60;
+                mprotect( (void *)0x83f000, 0x1000, PROT_READ | PROT_EXEC );
+                decrypt_bp_done = 1;
                 RIP_sig(ucontext) = ret;
                 RSP_sig(ucontext) = (sp & ~(unsigned long)0xffffffff) | ((sp + 4) & 0xffffffff);
                 leave_handler( ucontext );

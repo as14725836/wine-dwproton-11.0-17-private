@@ -2908,6 +2908,11 @@ static void segv_handler( int signal, siginfo_t *siginfo, void *sigcontext )
         av_dump_idx++;
         fprintf( stderr, "AVDUMP: %s at %p fault %p\n", path, rec.ExceptionAddress,
                  (void *)rec.ExceptionInformation[1] );
+        hook_print( "BLOB847", 0x84734a, 16 );
+        fprintf( stderr, "BLOB847 hdr: e_lfanew=%08x flag838514=%08x key8472b9=%08x\n",
+                 *(volatile unsigned int *)0x847386, *(volatile unsigned int *)0x838514,
+                 *(volatile unsigned int *)0x8472b9 );
+        fflush( stderr );
     }
     if (handle_syscall_fault( ucontext, &rec, &context.c )) return;
     setup_raise_exception( ucontext, &rec, &context );

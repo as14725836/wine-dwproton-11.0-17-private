@@ -2967,6 +2967,7 @@ static struct { unsigned int addr; unsigned char orig; int hits; } bp_tbl[BP_MAX
 static int bp_count;
 static int bp_pending;   /* 1 + index of bp removed for the single-step */
 static int bp_install_done;
+static int arm_trace_now;
 
 static void bp_install( unsigned int addr )
 {
@@ -3085,11 +3086,24 @@ static void trap_handler( int signal, siginfo_t *siginfo, void *sigcontext )
     {
         int bi = bp_pending - 1;
         bp_pending = 0;
-        EFL_sig(ucontext) &= ~0x100;
         if (bp_tbl[bi].hits < 200)
             *(volatile unsigned char *)(ULONG_PTR)bp_tbl[bi].addr = 0xcc;
-        leave_handler( ucontext );
-        return;
+        if (arm_trace_now)
+        {
+            arm_trace_now = 0;
+            eip_trace_on = 1;
+            eip_trace_steps = 0;
+            eip_ring_pos = 0;
+            fprintf( stderr, "STEPTRACE: armed after resolver bp, tracing to the AV\n" );
+            fflush( stderr );
+            /* fall through: keep TF set and let the trace block record this eip */
+        }
+        else
+        {
+            EFL_sig(ucontext) &= ~0x100;
+            leave_handler( ucontext );
+            return;
+        }
     }
     if (CS_sig(ucontext) != cs64_sel && TRAP_sig(ucontext) == TRAP_x86_BPTFLT)
     {
@@ -3098,22 +3112,20 @@ static void trap_handler( int signal, siginfo_t *siginfo, void *sigcontext )
         for (bi = 0; bi < bp_count; bi++)
         {
             unsigned int sp;
-            unsigned int w0 = 0, w1 = 0, w2 = 0, w3 = 0;
+            unsigned int w[8];
+            int wi;
             if (bp_tbl[bi].addr != ba) continue;
             sp = (unsigned int)RSP_sig(ucontext);
-            if (sp >= 0x0f000000 && sp + 16 < 0x01050000)
-            {
-                w0 = *(volatile unsigned int *)(ULONG_PTR)sp;
-                w1 = *(volatile unsigned int *)(ULONG_PTR)(sp + 4);
-                w2 = *(volatile unsigned int *)(ULONG_PTR)(sp + 8);
-                w3 = *(volatile unsigned int *)(ULONG_PTR)(sp + 12);
-            }
+            for (wi = 0; wi < 8; wi++) w[wi] = 0;
+            if (sp >= 0x01000000 && sp < 0x02000000)
+                for (wi = 0; wi < 8; wi++)
+                    w[wi] = *(volatile unsigned int *)(ULONG_PTR)(sp + wi * 4);
             if (bp_tbl[bi].hits < 200)
-                fprintf( stderr, "BPHIT %08x #%d eax=%08x ecx=%08x edx=%08x ebx=%08x esi=%08x edi=%08x ebp=%08x esp=%08x stk=%08x %08x %08x %08x\n",
+                fprintf( stderr, "BPHIT %08x #%d eax=%08x ecx=%08x edx=%08x ebx=%08x esi=%08x edi=%08x ebp=%08x esp=%08x stk=%08x %08x %08x %08x %08x %08x %08x %08x\n",
                          ba, bp_tbl[bi].hits, (unsigned int)RAX_sig(ucontext), (unsigned int)RCX_sig(ucontext),
                          (unsigned int)RDX_sig(ucontext), (unsigned int)RBX_sig(ucontext),
                          (unsigned int)RSI_sig(ucontext), (unsigned int)RDI_sig(ucontext),
-                         (unsigned int)RBP_sig(ucontext), sp, w0, w1, w2, w3 );
+                         (unsigned int)RBP_sig(ucontext), sp, w[0], w[1], w[2], w[3], w[4], w[5], w[6], w[7] );
             fflush( stderr );
             bp_tbl[bi].hits++;
             *(volatile unsigned char *)(ULONG_PTR)ba = bp_tbl[bi].orig;
@@ -3122,6 +3134,7 @@ static void trap_handler( int signal, siginfo_t *siginfo, void *sigcontext )
             {
                 EFL_sig(ucontext) |= 0x100;
                 bp_pending = bi + 1;
+                if (ba == 0x7b2762 && !eip_trace_on) arm_trace_now = 1;
             }
             leave_handler( ucontext );
             return;

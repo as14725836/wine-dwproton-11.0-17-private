@@ -913,21 +913,6 @@ HANDLE WINAPI DECLSPEC_HOTPATCH CreateFileW( LPCWSTR filename, DWORD access, DWO
  done:
     if (!ret) ret = INVALID_HANDLE_VALUE;
     TRACE("returning %p\n", ret);
-    if (ret == INVALID_HANDLE_VALUE && filename)
-    {
-        const WCHAR *p;
-        for (p = filename; p[0] && p[1] && p[2] && p[3] && p[4]; p++)
-        {
-            if (p[0] == 'N' && p[1] == 'T' && p[2] == 'I' && p[3] == 'C' && p[4] == 'E')
-            {
-#ifdef __i386__
-                WINE_MESSAGE( "LATETF: arming single-step after %s\n", debugstr_w(filename) );
-                __asm__ volatile( "pushfl; orl $0x100,(%%esp); popfl" ::: "cc" );
-#endif
-                break;
-            }
-        }
-    }
     return ret;
 }
 

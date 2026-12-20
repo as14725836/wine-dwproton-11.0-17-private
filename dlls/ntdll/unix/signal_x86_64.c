@@ -3057,24 +3057,17 @@ static void trap_handler( int signal, siginfo_t *siginfo, void *sigcontext )
         return;
     }
 
-    if (CS_sig(ucontext) != cs64_sel && TRAP_sig(ucontext) == TRAP_x86_TRCTRAP && !eip_trace_on)
-    {
-        eip_trace_on = 1;
-        eip_trace_steps = 0;
-        eip_ring_pos = 0;
-        fprintf( stderr, "LATETF: single-step at %08lx, tracing\n",
-                 (unsigned long)(RIP_sig(ucontext) & 0xffffffff) );
-        fflush( stderr );
-        EFL_sig(ucontext) |= 0x100;
-        leave_handler( ucontext );
-        return;
-    }
     if (eip_trace_on)
     {
         if (eip_trace_steps < 200000000)
         {
             if (CS_sig(ucontext) != cs64_sel)
             {
+                /* Intel quirk: with TF set, ICEBP (cd 01) is reported with RIP still
+                   pointing at the int1 itself; step past it or we re-execute it forever */
+                if (*(volatile unsigned char *)(ULONG_PTR)RIP_sig(ucontext) == 0xcd &&
+                    *(volatile unsigned char *)(ULONG_PTR)(RIP_sig(ucontext) + 1) == 0x01)
+                    RIP_sig(ucontext) += 2;
                 eip_ring[eip_ring_pos & (EIP_RING_SIZE - 1)] = RIP_sig(ucontext);
                 eip_ring_pos++;
                 eip_trace_steps++;

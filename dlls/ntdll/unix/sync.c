@@ -2502,6 +2502,21 @@ NTSTATUS WINAPI NtDelayExecution( BOOLEAN alertable, const LARGE_INTEGER *timeou
 
     if (!timeout || timeout->QuadPart == TIMEOUT_INFINITE)  /* sleep forever */
     {
+        struct syscall_frame *frame = get_syscall_frame();
+        int i;
+        fprintf( stderr, "DELAYINF: alertable=%d timeout=%p rip=%llx rsp=%llx\n", alertable, timeout,
+                 (unsigned long long)frame->rip, (unsigned long long)frame->rsp );
+        if (frame->rsp >= 0x10000 && frame->rsp < 0x7fff0000)
+        {
+            ULONG_PTR *sp32 = (ULONG_PTR *)(ULONG_PTR)frame->rsp;
+            for (i = 0; i < 128; i++)
+            {
+                ULONG_PTR v = sp32[i];
+                if (v >= 0x400000 && v < 0x10000000)
+                    fprintf( stderr, "DELAYINF +%03x: %08lx\n", i * 4, (unsigned long)v );
+            }
+        }
+        fflush( stderr );
         for (;;) select( 0, NULL, NULL, NULL, NULL );
     }
     else if (timeout->QuadPart < 0)

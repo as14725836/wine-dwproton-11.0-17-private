@@ -2909,24 +2909,6 @@ static void segv_handler( int signal, siginfo_t *siginfo, void *sigcontext )
         fprintf( stderr, "AVDUMP: %s at %p fault %p\n", path, rec.ExceptionAddress,
                  (void *)rec.ExceptionInformation[1] );
     }
-    if (CS_sig(ucontext) != cs64_sel && TRAP_sig(ucontext) == TRAP_x86_PAGEFLT &&
-        (ULONG_PTR)siginfo->si_addr == (ULONG_PTR)RIP_sig(ucontext) &&
-        (ULONG_PTR)siginfo->si_addr >= 0x3f00000 && (ULONG_PTR)siginfo->si_addr < 0x4200000)
-    {
-        unsigned char *pg = (unsigned char *)((ULONG_PTR)siginfo->si_addr & ~(ULONG_PTR)0xfff);
-        unsigned int i, cnt = 0;
-        static int blob_hits;
-        mprotect( pg, 0x1000, PROT_READ | PROT_WRITE | PROT_EXEC );
-        if (blob_hits < 32)
-            fprintf( stderr, "BLOBEXEC #%d eip=%08x page=%p\n", blob_hits, (unsigned int)RIP_sig(ucontext), pg );
-        blob_hits++;
-        for (i = 0; i + 1 < 0x1000; i++)
-            if (pg[i] == 0x0f && pg[i+1] == 0x31) { pg[i] = 0xcc; pg[i+1] = 0x90; cnt++; }
-        fprintf( stderr, "BLOBEXEC: patched %u rdtsc in page %p\n", cnt, pg );
-        fflush( stderr );
-        leave_handler( ucontext );
-        return;
-    }
     if (handle_syscall_fault( ucontext, &rec, &context.c )) return;
     setup_raise_exception( ucontext, &rec, &context );
 }
@@ -2962,39 +2944,6 @@ static void trap_handler( int signal, siginfo_t *siginfo, void *sigcontext )
     EXCEPTION_RECORD rec = { 0 };
     struct xcontext context;
     if (handle_syscall_trap( ucontext, siginfo )) return;
-
-    if (CS_sig(ucontext) != cs64_sel && TRAP_sig(ucontext) == TRAP_x86_BPTFLT)
-    {
-        ULONG_PTR hit = (ULONG_PTR)RIP_sig(ucontext) - 1;
-        if (hit >= 0x3f00000 && hit < 0x4200000)
-        {
-            static unsigned long long last_tsc;
-            static int rd_n;
-            unsigned int lo, hi;
-            unsigned long long tsc;
-            static int fake_mode = -1;
-            __asm__ volatile( "rdtsc" : "=a" (lo), "=d" (hi) );
-            tsc = ((unsigned long long)hi << 32) | lo;
-            if (fake_mode < 0) fake_mode = (access( "/storage/emulated/0/wine_rdtsc_fake", F_OK ) == 0);
-            if (fake_mode) tsc = last_tsc + 0x40;
-            if (rd_n < 8192)
-            {
-                fprintf( stderr, "RDTSC #%d eip=%08x esp=%08x efl=%08x eax=%08x ebx=%08x ecx=%08x edx=%08x tsc=%llx d=%llx\n",
-                         rd_n, (unsigned int)hit, (unsigned int)RSP_sig(ucontext), (unsigned int)EFL_sig(ucontext),
-                         (unsigned int)RAX_sig(ucontext), (unsigned int)RBX_sig(ucontext),
-                         (unsigned int)RCX_sig(ucontext), (unsigned int)RDX_sig(ucontext),
-                         tsc, tsc - last_tsc );
-                fflush( stderr );
-            }
-            rd_n++;
-            last_tsc = tsc;
-            RAX_sig(ucontext) = lo;
-            RDX_sig(ucontext) = hi;
-            leave_handler( ucontext );
-            return;
-        }
-    }
-
 
     if (CS_sig(ucontext) != cs64_sel)
     {

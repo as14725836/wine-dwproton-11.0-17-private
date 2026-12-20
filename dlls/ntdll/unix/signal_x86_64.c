@@ -2972,8 +2972,11 @@ static void trap_handler( int signal, siginfo_t *siginfo, void *sigcontext )
             static int rd_n;
             unsigned int lo, hi;
             unsigned long long tsc;
+            static int fake_mode = -1;
             __asm__ volatile( "rdtsc" : "=a" (lo), "=d" (hi) );
             tsc = ((unsigned long long)hi << 32) | lo;
+            if (fake_mode < 0) fake_mode = (access( "/storage/emulated/0/wine_rdtsc_fake", F_OK ) == 0);
+            if (fake_mode) tsc = last_tsc + 0x40;
             if (rd_n < 8192)
             {
                 fprintf( stderr, "RDTSC #%d eip=%08x esp=%08x efl=%08x eax=%08x ebx=%08x ecx=%08x edx=%08x tsc=%llx d=%llx\n",

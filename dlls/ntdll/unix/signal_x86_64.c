@@ -3057,6 +3057,18 @@ static void trap_handler( int signal, siginfo_t *siginfo, void *sigcontext )
         return;
     }
 
+    if (CS_sig(ucontext) != cs64_sel && TRAP_sig(ucontext) == TRAP_x86_TRCTRAP && !eip_trace_on)
+    {
+        eip_trace_on = 1;
+        eip_trace_steps = 0;
+        eip_ring_pos = 0;
+        fprintf( stderr, "LATETF: single-step at %08lx, tracing\n",
+                 (unsigned long)(RIP_sig(ucontext) & 0xffffffff) );
+        fflush( stderr );
+        EFL_sig(ucontext) |= 0x100;
+        leave_handler( ucontext );
+        return;
+    }
     if (eip_trace_on)
     {
         if (eip_trace_steps < 200000000)

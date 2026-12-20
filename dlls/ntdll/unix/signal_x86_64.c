@@ -2615,6 +2615,7 @@ static int eip_trace_on;
 static int stall_dumps;
 /* log the packer's inline byte decryptor at 0x83f6e5 */
 static int hook_step_pending;
+static void bp_install_all(void);
 static void hook_print( const char *tag, unsigned int addr, unsigned int len )
 {
     const unsigned char *p = (const unsigned char *)(ULONG_PTR)addr;
@@ -2838,6 +2839,7 @@ static void segv_handler( int signal, siginfo_t *siginfo, void *sigcontext )
         dump_some_memory( &context.c, "/storage/emulated/0/soikano_dump.bin",
                           "/storage/emulated/0/soikano_maps.txt", &sti_done );
         fprintf( stderr, "STEPTRACE: skipped (block tracing instead)\n" );
+        bp_install_all();
     }
     if (CS_sig(ucontext) != cs64_sel && rec.ExceptionCode == EXCEPTION_ACCESS_VIOLATION &&
         rec.ExceptionInformation[1] >= 0x07000000 && rec.ExceptionInformation[1] < 0x08000000)
@@ -2959,6 +2961,42 @@ static void segv_handler( int signal, siginfo_t *siginfo, void *sigcontext )
 static int stub_bp_installed;
 static unsigned char stub_bp_orig;
 
+/* small int3 breakpoint table used to log the packer's API resolver and its callers */
+#define BP_MAX 16
+static struct { unsigned int addr; unsigned char orig; int hits; } bp_tbl[BP_MAX];
+static int bp_count;
+static int bp_pending;   /* 1 + index of bp removed for the single-step */
+static int bp_install_done;
+
+static void bp_install( unsigned int addr )
+{
+    unsigned char *pc = (unsigned char *)(ULONG_PTR)addr;
+    int i;
+    for (i = 0; i < bp_count; i++) if (bp_tbl[i].addr == addr) return;
+    if (bp_count >= BP_MAX) return;
+    mprotect( (void *)(addr & ~0xfffu), 0x1000, PROT_READ | PROT_WRITE | PROT_EXEC );
+    bp_tbl[bp_count].addr = addr;
+    bp_tbl[bp_count].orig = *pc;
+    bp_tbl[bp_count].hits = 0;
+    *pc = 0xcc;
+    fprintf( stderr, "BP: installed at %08x (orig %02x)\n", addr, bp_tbl[bp_count].orig );
+    bp_count++;
+}
+
+static void bp_install_all(void)
+{
+    if (bp_install_done) return;
+    bp_install_done = 1;
+    bp_install( 0x7b2762 );  /* API resolver entry */
+    bp_install( 0x7f9f74 );  /* after call [7b2100] -> call eax */
+    bp_install( 0x7f9f76 );  /* after call eax: edi = returned pointer */
+    bp_install( 0x7fa385 );  /* after resolver call (hash 8c1529e9) */
+    bp_install( 0x7fa3b3 );  /* after resolver call (hash 83d0b5f3) */
+    bp_install( 0x7fa3cc );  /* after call ebx */
+    bp_install( 0x7fa42a );  /* start of the obfuscated epilogue */
+    fflush( stderr );
+}
+
 #define STUB_CALLSITE 0x100011ff
 static int decrypt_bp_done;   /* hook removed, original code byte restored */
 static void install_stub_bp(void)
@@ -3038,6 +3076,53 @@ static void trap_handler( int signal, siginfo_t *siginfo, void *sigcontext )
             RIP_sig(ucontext) = 0x83f6e5;
             EFL_sig(ucontext) |= 0x100;
             hook_step_pending = 1;
+            leave_handler( ucontext );
+            return;
+        }
+    }
+
+    if (CS_sig(ucontext) != cs64_sel && TRAP_sig(ucontext) == TRAP_x86_TRCTRAP && bp_pending)
+    {
+        int bi = bp_pending - 1;
+        bp_pending = 0;
+        EFL_sig(ucontext) &= ~0x100;
+        if (bp_tbl[bi].hits < 200)
+            *(volatile unsigned char *)(ULONG_PTR)bp_tbl[bi].addr = 0xcc;
+        leave_handler( ucontext );
+        return;
+    }
+    if (CS_sig(ucontext) != cs64_sel && TRAP_sig(ucontext) == TRAP_x86_BPTFLT)
+    {
+        unsigned int ba = (unsigned int)RIP_sig(ucontext) - 1;
+        int bi;
+        for (bi = 0; bi < bp_count; bi++)
+        {
+            unsigned int sp;
+            unsigned int w0 = 0, w1 = 0, w2 = 0, w3 = 0;
+            if (bp_tbl[bi].addr != ba) continue;
+            sp = (unsigned int)RSP_sig(ucontext);
+            if (sp >= 0x0f000000 && sp + 16 < 0x01050000)
+            {
+                w0 = *(volatile unsigned int *)(ULONG_PTR)sp;
+                w1 = *(volatile unsigned int *)(ULONG_PTR)(sp + 4);
+                w2 = *(volatile unsigned int *)(ULONG_PTR)(sp + 8);
+                w3 = *(volatile unsigned int *)(ULONG_PTR)(sp + 12);
+            }
+            if (bp_tbl[bi].hits < 200)
+                fprintf( stderr, "BPHIT %08x #%d eax=%08x ecx=%08x edx=%08x ebx=%08x esi=%08x edi=%08x ebp=%08x esp=%08x stk=%08x %08x %08x %08x\n",
+                         ba, bp_tbl[bi].hits, (unsigned int)RAX_sig(ucontext), (unsigned int)RCX_sig(ucontext),
+                         (unsigned int)RDX_sig(ucontext), (unsigned int)RBX_sig(ucontext),
+                         (unsigned int)RSI_sig(ucontext), (unsigned int)RDI_sig(ucontext),
+                         (unsigned int)RBP_sig(ucontext), sp, w0, w1, w2, w3 );
+            fflush( stderr );
+            bp_tbl[bi].hits++;
+            *(volatile unsigned char *)(ULONG_PTR)ba = bp_tbl[bi].orig;
+            RIP_sig(ucontext) = ba;
+            if (bp_tbl[bi].hits < 200)
+            {
+                EFL_sig(ucontext) |= 0x100;
+                bp_pending = bi + 1;
+            }
             leave_handler( ucontext );
             return;
         }

@@ -468,6 +468,12 @@ LPVOID WINAPI DECLSPEC_HOTPATCH VirtualAlloc( void *addr, SIZE_T size, DWORD typ
     if (ret && (UINT_PTR)ret < 0x10000000)
         WINE_MESSAGE( "VA low #%d ret %p size %x type %x prot %x entry %08x\n",
                       va_c, ret, (DWORD)size, type, protect, *(DWORD *)VirtualAlloc );
+    if (ret && (UINT_PTR)ret >= 0x3f00000 && (UINT_PTR)ret < 0x4200000 && (protect & 0xff) == PAGE_EXECUTE_READWRITE)
+    {
+        DWORD oldp;
+        if (VirtualProtect( ret, 0x1000, PAGE_READWRITE, &oldp ))
+            WINE_MESSAGE( "BLOBWATCH: %p set PAGE_READWRITE (was %x) to catch first exec\n", ret, oldp );
+    }
     return ret;
 }
 

@@ -2610,11 +2610,11 @@ static void dump_safe( const char *path, const void *addr, unsigned int size )
 static unsigned long eip_ring[EIP_RING_SIZE];
 static unsigned int eip_ring_pos;
 static unsigned long long eip_trace_steps;
+static int payload_dumped;
 static int eip_trace_on;
 static int stall_dumps;
 /* log the packer's inline byte decryptor at 0x83f6e5 */
 static int hook_step_pending;
-static int rearm_count;
 static void hook_print( const char *tag, unsigned int addr, unsigned int len )
 {
     const unsigned char *p = (const unsigned char *)(ULONG_PTR)addr;
@@ -2890,16 +2890,7 @@ static void segv_handler( int signal, siginfo_t *siginfo, void *sigcontext )
                 fprintf( stderr, "STEP %08lx\n", eip_ring[(eip_ring_pos - n + i) & (EIP_RING_SIZE - 1)] );
             fflush( stderr );
         }
-        else if (rearm_count < 2)
-        {
-            rearm_count++;
-            eip_trace_on = 1;
-            eip_trace_steps = 0;
-            eip_ring_pos = 0;
-            context.c.EFlags |= 0x100;
-            fprintf( stderr, "STEPREARM #%d after av at %p\n", rearm_count, rec.ExceptionAddress );
-            fflush( stderr );
-        }
+        /* TF tracing perturbs the protector after the AV, so do not re-arm */
         snprintf( path, sizeof(path), "/storage/emulated/0/soikano_av%u.bin", av_dump_idx );
         dump_raw( path, (const void *)0x400000, 0x6f3000 );
         snprintf( path, sizeof(path), "/storage/emulated/0/soikano_priv%u.bin", av_dump_idx );
@@ -2908,6 +2899,12 @@ static void segv_handler( int signal, siginfo_t *siginfo, void *sigcontext )
         dump_safe( path, (const void *)0x0102b000, 0x5000 );
         snprintf( path, sizeof(path), "/storage/emulated/0/soikano_mod%u.bin", av_dump_idx );
         dump_safe( path, (const void *)0x10000000, 0x8000 );
+        if (!payload_dumped)
+        {
+            payload_dumped = 1;
+            snprintf( path, sizeof(path), "/storage/emulated/0/soikano_payload.bin" );
+            dump_safe( path, (const void *)0x10000000, 0x583000 );
+        }
         av_dump_idx++;
         fprintf( stderr, "AVDUMP: %s at %p fault %p\n", path, rec.ExceptionAddress,
                  (void *)rec.ExceptionInformation[1] );

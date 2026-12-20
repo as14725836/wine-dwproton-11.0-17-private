@@ -253,6 +253,8 @@ NTSTATUS call_seh_handlers( EXCEPTION_RECORD *rec, CONTEXT *context )
         switch(res)
         {
         case ExceptionContinueExecution:
+            WINE_BACKTRACE_LOG( "--- continue execution at %p esp %p\n",
+                                (void *)context->Eip, (void *)context->Esp );
             if (!(rec->ExceptionFlags & EXCEPTION_NONCONTINUABLE)) return STATUS_SUCCESS;
             return STATUS_NONCONTINUABLE_EXCEPTION;
         case ExceptionContinueSearch:

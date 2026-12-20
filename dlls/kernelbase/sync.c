@@ -369,12 +369,15 @@ void WINAPI DECLSPEC_HOTPATCH Sleep( DWORD timeout )
 
     if (timeout == INFINITE)
     {
-        void **sp = (void **)&time;
+        ULONG_PTR *sp = (ULONG_PTR *)&time;
+        ULONG_PTR limit = (ULONG_PTR)NtCurrentTeb()->Tib.StackBase;
         int i;
         fprintf( stderr, "SLEEPINF: ret=%p\n", __builtin_return_address( 0 ) );
-        for (i = 0; i < 128; i++)
+        for (i = 0; i < 64; i++)
         {
-            ULONG_PTR v = (ULONG_PTR)sp[i];
+            ULONG_PTR v;
+            if ((ULONG_PTR)(sp + i) + sizeof(*sp) > limit) break;
+            v = sp[i];
             if (v >= 0x400000 && v < 0xb00000)
                 fprintf( stderr, "SLEEPINF +%03x: %08lx\n", i * 4, (unsigned long)v );
         }

@@ -5628,6 +5628,10 @@ static NTSTATUS allocate_virtual_memory( void **ret, SIZE_T *size_ptr, ULONG typ
  *             NtAllocateVirtualMemory   (NTDLL.@)
  *             ZwAllocateVirtualMemory   (NTDLL.@)
  */
+void *block_armed_pages[64];
+int block_armed_state[64];
+int block_armed_count;
+
 NTSTATUS WINAPI NtAllocateVirtualMemory( HANDLE process, PVOID *ret, ULONG_PTR zero_bits,
                                          SIZE_T *size_ptr, ULONG type, ULONG protect )
 {
@@ -5689,6 +5693,21 @@ NTSTATUS WINAPI NtAllocateVirtualMemory( HANDLE process, PVOID *ret, ULONG_PTR z
                 WINE_BACKTRACE_LOG( "--- AllocVM req %p/%lx -> %p/%lx type %x prot %x status %x\n",
                                     req_base, (unsigned long)req_size, *ret, (unsigned long)*size_ptr,
                                     type, protect, status );
+        }
+        if (status == STATUS_SUCCESS && *ret &&
+            (ULONG_PTR)*ret >= 0x4000000 && (ULONG_PTR)*ret < 0x4100000 && *size_ptr <= 0x10000 &&
+            block_armed_count < 64)
+        {
+            void *pg = (void *)((ULONG_PTR)*ret & ~(ULONG_PTR)0xfff);
+            if (!mprotect( pg, 0x1000, PROT_NONE ))
+            {
+                block_armed_pages[block_armed_count] = pg;
+                block_armed_state[block_armed_count] = 1;
+                fprintf( stderr, "BLOCKARM #%d: page %p size %lx\n", block_armed_count, pg,
+                         (unsigned long)*size_ptr );
+                fflush( stderr );
+                block_armed_count++;
+            }
         }
         return status;
     }

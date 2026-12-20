@@ -2837,12 +2837,7 @@ static void segv_handler( int signal, siginfo_t *siginfo, void *sigcontext )
         static int sti_done;
         dump_some_memory( &context.c, "/storage/emulated/0/soikano_dump.bin",
                           "/storage/emulated/0/soikano_maps.txt", &sti_done );
-        if (!eip_trace_on)
-        {
-            eip_trace_on = 1;
-            context.c.EFlags |= 0x100;  /* TF: single-step until the AV */
-            fprintf( stderr, "STEPTRACE: enabled at 0x7f4f5e\n" );
-        }
+        fprintf( stderr, "STEPTRACE: skipped (block tracing instead)\n" );
     }
     if (CS_sig(ucontext) != cs64_sel && rec.ExceptionCode == EXCEPTION_ACCESS_VIOLATION &&
         rec.ExceptionInformation[1] >= 0x07000000 && rec.ExceptionInformation[1] < 0x08000000)
@@ -2850,6 +2845,43 @@ static void segv_handler( int signal, siginfo_t *siginfo, void *sigcontext )
         static int av_done;
         dump_some_memory( &context.c, "/storage/emulated/0/soikano_crash.bin",
                           "/storage/emulated/0/soikano_crash_maps.txt", &av_done );
+    }
+    if (CS_sig(ucontext) != cs64_sel && rec.ExceptionCode == EXCEPTION_ACCESS_VIOLATION)
+    {
+        extern void *block_armed_pages[64];
+        extern int block_armed_state[64];
+        extern int block_armed_count;
+        int bi;
+        ULONG_PTR fa = (ULONG_PTR)rec.ExceptionInformation[1];
+        ULONG_PTR ea = (ULONG_PTR)rec.ExceptionAddress;
+        for (bi = 0; bi < block_armed_count; bi++)
+        {
+            if ((fa & ~(ULONG_PTR)0xfff) != (ULONG_PTR)block_armed_pages[bi] &&
+                (ea & ~(ULONG_PTR)0xfff) != (ULONG_PTR)block_armed_pages[bi]) continue;
+            {
+                static int block_dump_idx;
+                char bp[128];
+                fprintf( stderr, "BLOCKFAULT #%d state %d: eip=%p addr=%p write=%d esp=%08x\n",
+                         block_dump_idx, block_armed_state[bi], rec.ExceptionAddress, (void *)fa,
+                         (int)rec.ExceptionInformation[0], (unsigned int)RSP_sig(ucontext) );
+                snprintf( bp, sizeof(bp), "/storage/emulated/0/soikano_block%u.bin", block_dump_idx );
+                dump_raw( bp, block_armed_pages[bi], 0x1000 );
+                fflush( stderr );
+                block_dump_idx++;
+                if (block_armed_state[bi] == 1)
+                {
+                    mprotect( block_armed_pages[bi], 0x1000, PROT_READ | PROT_WRITE );
+                    block_armed_state[bi] = 2;
+                }
+                else
+                {
+                    mprotect( block_armed_pages[bi], 0x1000, PROT_READ | PROT_WRITE | PROT_EXEC );
+                    block_armed_state[bi] = 0;
+                }
+                leave_handler( ucontext );
+                return;  /* resume the faulting instruction */
+            }
+        }
     }
     if (CS_sig(ucontext) != cs64_sel && rec.ExceptionCode == EXCEPTION_ACCESS_VIOLATION)
     {

@@ -2616,6 +2616,7 @@ static int stall_dumps;
 /* log the packer's inline byte decryptor at 0x83f6e5 */
 static int hook_step_pending;
 static void bp_install_all(void);
+static int diag_enabled(void);
 static void hook_print( const char *tag, unsigned int addr, unsigned int len )
 {
     const unsigned char *p = (const unsigned char *)(ULONG_PTR)addr;
@@ -2836,8 +2837,9 @@ static void segv_handler( int signal, siginfo_t *siginfo, void *sigcontext )
         (ULONG_PTR)rec.ExceptionAddress == 0x7f4f5e)
     {
         static int sti_done;
-        dump_some_memory( &context.c, "/storage/emulated/0/soikano_dump.bin",
-                          "/storage/emulated/0/soikano_maps.txt", &sti_done );
+        if (diag_enabled())
+            dump_some_memory( &context.c, "/storage/emulated/0/soikano_dump.bin",
+                              "/storage/emulated/0/soikano_maps.txt", &sti_done );
         fprintf( stderr, "STEPTRACE: skipped (block tracing instead)\n" );
         bp_install_all();
     }
@@ -2845,8 +2847,9 @@ static void segv_handler( int signal, siginfo_t *siginfo, void *sigcontext )
         rec.ExceptionInformation[1] >= 0x07000000 && rec.ExceptionInformation[1] < 0x08000000)
     {
         static int av_done;
-        dump_some_memory( &context.c, "/storage/emulated/0/soikano_crash.bin",
-                          "/storage/emulated/0/soikano_crash_maps.txt", &av_done );
+        if (diag_enabled())
+            dump_some_memory( &context.c, "/storage/emulated/0/soikano_crash.bin",
+                              "/storage/emulated/0/soikano_crash_maps.txt", &av_done );
     }
     if (CS_sig(ucontext) != cs64_sel && rec.ExceptionCode == EXCEPTION_ACCESS_VIOLATION)
     {
@@ -2904,6 +2907,7 @@ static void segv_handler( int signal, siginfo_t *siginfo, void *sigcontext )
         fprintf( stderr, "AV64TEB: stack_base=%p stack_limit=%p\n",
                  NtCurrentTeb()->Tib.StackBase, NtCurrentTeb()->Tib.StackLimit );
         fflush( stderr );
+        if (!diag_enabled()) { fflush( stderr ); goto av_no_dump; }
         snprintf( path, sizeof(path), "/storage/emulated/0/soikano_esp%u.bin", av_dump_idx );
         dump_safe( path, (const void *)(ULONG_PTR)((esp32 & ~0xfffu) - 0x4000), 0x8000 );
         snprintf( path, sizeof(path), "/storage/emulated/0/soikano_avmap%u.txt", av_dump_idx );
@@ -2947,6 +2951,7 @@ static void segv_handler( int signal, siginfo_t *siginfo, void *sigcontext )
                  *(volatile unsigned int *)0x847386, *(volatile unsigned int *)0x838514,
                  *(volatile unsigned int *)0x8472b9 );
         fflush( stderr );
+    av_no_dump:
     }
     if (handle_syscall_fault( ucontext, &rec, &context.c )) return;
     setup_raise_exception( ucontext, &rec, &context );
@@ -2969,6 +2974,14 @@ static int bp_pending;   /* 1 + index of bp removed for the single-step */
 static int bp_install_done;
 static int arm_trace_now;
 
+/* all the int3/TF instrumentation is opt-in: touch /storage/emulated/0/wine_diag to enable */
+static int diag_cached = -1;
+static int diag_enabled(void)
+{
+    if (diag_cached < 0) diag_cached = !access( "/storage/emulated/0/wine_diag", F_OK );
+    return diag_cached;
+}
+
 static void bp_install( unsigned int addr )
 {
     unsigned char *pc = (unsigned char *)(ULONG_PTR)addr;
@@ -2988,6 +3001,7 @@ static void bp_install_all(void)
 {
     if (bp_install_done) return;
     bp_install_done = 1;
+    if (!diag_enabled()) return;
     bp_install( 0x7b2762 );  /* API resolver entry */
     bp_install( 0x7f9f74 );  /* after call [7b2100] -> call eax */
     bp_install( 0x7f9f76 );  /* after call eax: edi = returned pointer */
@@ -3003,6 +3017,7 @@ static int decrypt_bp_done;   /* hook removed, original code byte restored */
 static void install_stub_bp(void)
 {
     if (decrypt_bp_done) return;
+    if (!diag_enabled()) { decrypt_bp_done = 1; return; }
     if (!mprotect( (void *)0x83f000, 0x1000, PROT_READ | PROT_WRITE | PROT_EXEC ))
     {
         if (*(volatile unsigned char *)0x83f6e5 != 0xcc)

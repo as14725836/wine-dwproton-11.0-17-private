@@ -2617,6 +2617,17 @@ static int stall_dumps;
 static int hook_step_pending;
 static void bp_install_all(void);
 static int diag_enabled(void);
+#define FLAG_GUARD_PAGE 0x7b1000
+static int flag_guard_armed;
+static int flag_guard_step_pending;
+static void flag_guard_arm(void)
+{
+    if (flag_guard_armed || !diag_enabled()) return;
+    if (mprotect( (void *)FLAG_GUARD_PAGE, 0x1000, PROT_READ )) return;
+    flag_guard_armed = 1;
+    fprintf( stderr, "FLAGGUARD: armed page %08x read-only\n", (unsigned)FLAG_GUARD_PAGE );
+    fflush( stderr );
+}
 static void hook_print( const char *tag, unsigned int addr, unsigned int len )
 {
     const unsigned char *p = (const unsigned char *)(ULONG_PTR)addr;
@@ -2843,6 +2854,26 @@ static void segv_handler( int signal, siginfo_t *siginfo, void *sigcontext )
         fprintf( stderr, "STEPTRACE: skipped (block tracing instead)\n" );
         bp_install_all();
     }
+    if (flag_guard_armed && CS_sig(ucontext) != cs64_sel &&
+        rec.ExceptionCode == EXCEPTION_ACCESS_VIOLATION)
+    {
+        ULONG_PTR gfa = (ULONG_PTR)rec.ExceptionInformation[1];
+        if ((gfa & ~(ULONG_PTR)0xfff) == (ULONG_PTR)FLAG_GUARD_PAGE)
+        {
+            static int flag_faults;
+            if (flag_faults < 400)
+                fprintf( stderr, "FLAGG #%d: eip=%08x addr=%08x type=%d esp=%08x\n",
+                         flag_faults, (unsigned int)(ULONG_PTR)rec.ExceptionAddress, (unsigned int)gfa,
+                         (int)rec.ExceptionInformation[0], (unsigned int)RSP_sig(ucontext) );
+            flag_faults++;
+            fflush( stderr );
+            mprotect( (void *)FLAG_GUARD_PAGE, 0x1000, PROT_READ | PROT_WRITE );
+            flag_guard_step_pending = 1;
+            EFL_sig(ucontext) |= 0x100;
+            leave_handler( ucontext );
+            return;
+        }
+    }
     if (CS_sig(ucontext) != cs64_sel && rec.ExceptionCode == EXCEPTION_ACCESS_VIOLATION &&
         rec.ExceptionInformation[1] >= 0x07000000 && rec.ExceptionInformation[1] < 0x08000000)
     {
@@ -2927,6 +2958,7 @@ static void segv_handler( int signal, siginfo_t *siginfo, void *sigcontext )
             for (i = 0; i < n; i++)
                 fprintf( stderr, "STEP %08lx\n", eip_ring[(eip_ring_pos - n + i) & (EIP_RING_SIZE - 1)] );
             fflush( stderr );
+            flag_guard_arm();
         }
         /* TF tracing perturbs the protector after the AV, so do not re-arm */
         snprintf( path, sizeof(path), "/storage/emulated/0/soikano_av%u.bin", av_dump_idx );
@@ -3009,6 +3041,8 @@ static void bp_install_all(void)
     bp_install( 0x7fa3b3 );  /* after resolver call (hash 83d0b5f3) */
     bp_install( 0x7fa3cc );  /* after call ebx */
     bp_install( 0x7fa42a );  /* start of the obfuscated epilogue */
+    bp_install( 0x7b7299 );  /* run-once guard check: flag ? sleep(-1) : set flag */
+    bp_install( 0x7b88fc );  /* sets the run-once flag to 1 */
     fflush( stderr );
 }
 
@@ -3039,6 +3073,14 @@ static void trap_handler( int signal, siginfo_t *siginfo, void *sigcontext )
     if (CS_sig(ucontext) != cs64_sel)
     {
         ULONG_PTR hrip = RIP_sig(ucontext);
+        if (flag_guard_step_pending && TRAP_sig(ucontext) == TRAP_x86_TRCTRAP)
+        {
+            flag_guard_step_pending = 0;
+            mprotect( (void *)FLAG_GUARD_PAGE, 0x1000, PROT_READ );
+            EFL_sig(ucontext) &= ~0x100;
+            leave_handler( ucontext );
+            return;
+        }
         if (hook_step_pending && TRAP_sig(ucontext) == TRAP_x86_TRCTRAP && hrip == 0x83f6e6)
         {
             /* hook is one-shot: restore the original pushad byte and leave the image clean */
@@ -3113,7 +3155,7 @@ static void trap_handler( int signal, siginfo_t *siginfo, void *sigcontext )
             fflush( stderr );
             /* fall through: keep TF set and let the trace block record this eip */
         }
-        else
+        else if (!eip_trace_on)
         {
             EFL_sig(ucontext) &= ~0x100;
             leave_handler( ucontext );

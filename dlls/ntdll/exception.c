@@ -326,14 +326,24 @@ NTSTATUS WINAPI dispatch_exception( EXCEPTION_RECORD *rec, CONTEXT *context )
                 SIZE_T sgot = 0, n, j, k, col;
                 const char *sbase = (const char *)(ULONG_PTR)context->Esp - 0x40;
                 unsigned int r;
+                char rbuf[600];
+                SIZE_T roff = 0, rb;
 
                 WINE_BACKTRACE_LOG( "--- free-region exec at %p state %lx\n", rec->ExceptionAddress, (unsigned long)fmbi.State );
                 WINE_BACKTRACE_LOG( "--- ctx eax %08x ebx %08x ecx %08x edx %08x esi %08x edi %08x ebp %08x esp %08x\n",
                                     context->Eax, context->Ebx, context->Ecx, context->Edx, context->Esi,
                                     context->Edi, context->Ebp, context->Esp );
-                WINE_BACKTRACE_LOG( "--- recent exceptions:" );
-                for (r = 0; r < 64; r++) WINE_BACKTRACE_LOG( " %08x", (unsigned)(DWORD)exc_ring[(exc_pos - 64 + r) & 63] );
-                WINE_BACKTRACE_LOG( "\n" );
+                memcpy( rbuf, "--- recent exceptions:", 22 );
+                roff = 22;
+                for (r = 0; r < 64; r++)
+                {
+                    DWORD v = (DWORD)exc_ring[(exc_pos - 64 + r) & 63];
+                    rbuf[roff++] = ' ';
+                    for (rb = 0; rb < 8; rb++) rbuf[roff + rb] = hexd[(v >> (28 - 4 * rb)) & 15];
+                    roff += 8;
+                }
+                rbuf[roff] = 0;
+                WINE_BACKTRACE_LOG( "%s\n", rbuf );
                 if (!NtReadVirtualMemory( NtCurrentProcess(), sbase, stk, sizeof(stk), &sgot ) && sgot >= 16)
                 {
                     n = sgot / 4;

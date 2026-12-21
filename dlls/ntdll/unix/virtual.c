@@ -5694,7 +5694,7 @@ NTSTATUS WINAPI NtAllocateVirtualMemory( HANDLE process, PVOID *ret, ULONG_PTR z
                                     req_base, (unsigned long)req_size, *ret, (unsigned long)*size_ptr,
                                     type, protect, status );
         }
-        if (status == STATUS_SUCCESS && *ret &&
+        if (0 && status == STATUS_SUCCESS && *ret &&
             (ULONG_PTR)*ret >= 0x4000000 && (ULONG_PTR)*ret < 0x4100000 && *size_ptr <= 0x10000 &&
             block_armed_count < 64)
         {

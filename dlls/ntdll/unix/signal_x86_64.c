@@ -2590,6 +2590,7 @@ static void dump_raw( const char *path, const void *addr, unsigned int size )
 /* unbuffered logger: stdio locks can be held when the AV hits inside libc */
 static void raw_log( const char *fmt, ... )
 {
+    static int av_log_fd = -1;
     char buf[512];
     va_list ap;
     int n;
@@ -2599,6 +2600,14 @@ static void raw_log( const char *fmt, ... )
     if (n <= 0) return;
     if (n > (int)sizeof(buf) - 1) n = sizeof(buf) - 1;
     if (write( 2, buf, n ) < 0) { /* ignore */ }
+    /* fd 2 is not always the file we can read back (console/pipe), so keep our own */
+    if (av_log_fd < 0)
+        av_log_fd = open( "/storage/emulated/0/winebug_av.txt",
+                          O_WRONLY | O_CREAT | O_APPEND, 0666 );
+    if (av_log_fd >= 0)
+    {
+        if (write( av_log_fd, buf, n ) < 0) { /* ignore */ }
+    }
 }
 /* page-walking dump that tolerates unmapped pages (write() returns EFAULT) */
 static void dump_safe( const char *path, const void *addr, unsigned int size )
@@ -2963,7 +2972,7 @@ static void segv_handler( int signal, siginfo_t *siginfo, void *sigcontext )
         snprintf( path, sizeof(path), "/storage/emulated/0/soikano_avmap%u.txt", av_dump_idx );
         dump_maps_to( path );
         snprintf( path, sizeof(path), "/storage/emulated/0/soikano_eip%u.bin", av_dump_idx );
-        dump_raw( path, (const void *)((ULONG_PTR)rec.ExceptionAddress & ~(ULONG_PTR)0xfff), 0x2000 );
+        dump_safe( path, (const void *)((ULONG_PTR)rec.ExceptionAddress & ~(ULONG_PTR)0xfff), 0x2000 );
         install_stub_bp();
         /* TF single-stepping perturbs the protector (pushfd/rdtsc), so stop at the first AV */
         if (eip_trace_on)

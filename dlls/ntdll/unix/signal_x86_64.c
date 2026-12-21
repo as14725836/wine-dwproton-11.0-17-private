@@ -2939,6 +2939,9 @@ static void segv_handler( int signal, siginfo_t *siginfo, void *sigcontext )
                  NtCurrentTeb()->Tib.StackBase, NtCurrentTeb()->Tib.StackLimit );
         fflush( stderr );
         if (!diag_enabled()) { fflush( stderr ); goto av_no_dump; }
+        /* cap the on-disk snapshots: an exception loop would otherwise fill the sdcard */
+        if (av_dump_idx >= 4) goto av_no_dump;
+        if (av_dump_idx == 3) { fprintf( stderr, "AVDUMP: snapshot cap reached, no more dumps\n" ); fflush( stderr ); }
         snprintf( path, sizeof(path), "/storage/emulated/0/soikano_esp%u.bin", av_dump_idx );
         dump_safe( path, (const void *)(ULONG_PTR)((esp32 & ~0xfffu) - 0x4000), 0x8000 );
         snprintf( path, sizeof(path), "/storage/emulated/0/soikano_avmap%u.txt", av_dump_idx );

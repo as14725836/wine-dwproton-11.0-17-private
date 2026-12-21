@@ -292,6 +292,7 @@ void X11DRV_XF86VM_Init(void)
   xf86vm_handler.get_modes = xf86vm_get_modes;
   xf86vm_handler.get_current_mode = xf86vm_get_current_mode;
   xf86vm_handler.set_current_mode = xf86vm_set_current_mode;
+  xf86vm_handler.can_create_modes = FALSE;
   X11DRV_Settings_SetHandler(&xf86vm_handler);
   return;
 

@@ -32,7 +32,9 @@
 #include <X11/extensions/Xrandr.h>
 #endif
 #include <dlfcn.h>
+#include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include "x11drv.h"
 #include "wine/debug.h"
 
@@ -82,8 +84,14 @@ MAKE_FUNCPTR(XRRGetProviderResources)
 MAKE_FUNCPTR(XRRFreeProviderResources)
 MAKE_FUNCPTR(XRRGetProviderInfo)
 MAKE_FUNCPTR(XRRFreeProviderInfo)
-#endif
 
+/* RandR 1.5 mode creation, not present in older libXrandr versions, so resolved dynamically */
+static RRMode (*pXRRCreateMode)( Display *, Window, XRRModeInfo * );
+static int (*pXRRAddOutputMode)( Display *, RROutput, RRMode );
+static void (*pXRRDestroyMode)( Display *, RRMode );
+static int (*pXRRDeleteOutputMode)( Display *, RROutput, RRMode );
+static int xrandr_major, xrandr_minor;
+#endif
 #undef MAKE_FUNCPTR
 
 static int load_xrandr(void)
@@ -128,6 +136,11 @@ static int load_xrandr(void)
         LOAD_FUNCPTR(XRRGetProviderInfo);
         LOAD_FUNCPTR(XRRFreeProviderInfo);
         r = 4;
+        /* optional, only available with RandR 1.5 capable libXrandr */
+        pXRRCreateMode = (typeof(pXRRCreateMode))dlsym( xrandr_handle, "XRRCreateMode" );
+        pXRRAddOutputMode = (typeof(pXRRAddOutputMode))dlsym( xrandr_handle, "XRRAddOutputMode" );
+        pXRRDestroyMode = (typeof(pXRRDestroyMode))dlsym( xrandr_handle, "XRRDestroyMode" );
+        pXRRDeleteOutputMode = (typeof(pXRRDeleteOutputMode))dlsym( xrandr_handle, "XRRDeleteOutputMode" );
 #endif
 
 #undef LOAD_FUNCPTR
@@ -1657,6 +1670,68 @@ done:
     return ret;
 }
 
+/* Fill in reduced blanking timings for a mode that is not advertised by the host */
+static BOOL xrandr14_fill_mode_info( XRRModeInfo *info, const char *name,
+                                     unsigned int width, unsigned int height, unsigned int refresh )
+{
+    unsigned long long clock;
+    unsigned int vblank;
+
+    if (!width || !height) return FALSE;
+    if (!refresh) refresh = 60;
+    if (refresh * 460 >= 1000000) return FALSE;
+
+    /* the minimum vertical blanking interval for reduced blanking is 460us */
+    vblank = ((unsigned long long)refresh * height * 460 + 999999) / (1000000 - refresh * 460);
+    if (vblank < 6) vblank = 6;
+
+    memset( info, 0, sizeof(*info) );
+    info->name = (char *)name;
+    info->nameLength = strlen( name );
+    info->width = width;
+    info->height = height;
+    info->hSyncStart = width + 48;
+    info->hSyncEnd = width + 80;
+    info->hTotal = width + 160;
+    info->vSyncStart = height + 3;
+    info->vSyncEnd = height + 6;
+    info->vTotal = height + vblank;
+    info->modeFlags = RR_HSyncPositive | RR_VSyncPositive;
+    clock = (unsigned long long)info->hTotal * info->vTotal * refresh;
+    info->dotClock = (clock + 249999) / 250000 * 250000;
+    return info->dotClock != 0;
+}
+
+/* Create a host mode on demand with RandR 1.5. Some X servers, e.g. Termux-X11, only
+ * advertise the mode that matches the current screen size, so an application asking for a
+ * different resolution would otherwise be unable to change the display mode. */
+static RRMode xrandr14_create_mode( RROutput output, const DEVMODEW *mode )
+{
+    XRRModeInfo info;
+    RRMode rr_mode;
+    char name[64];
+
+    if (!pXRRCreateMode || !pXRRAddOutputMode) return None;
+    if (xrandr_major < 1 || (xrandr_major == 1 && xrandr_minor < 5)) return None;
+
+    snprintf( name, sizeof(name), "%ux%u", (unsigned int)mode->dmPelsWidth, (unsigned int)mode->dmPelsHeight );
+    if (!xrandr14_fill_mode_info( &info, name, mode->dmPelsWidth, mode->dmPelsHeight, mode->dmDisplayFrequency ))
+        return None;
+    if (!(rr_mode = pXRRCreateMode( gdi_display, root_window, &info )))
+    {
+        WARN( "Failed to create mode %s.\n", name );
+        return None;
+    }
+    if (pXRRAddOutputMode( gdi_display, output, rr_mode ) != Success)
+    {
+        WARN( "Failed to add mode %s to output %#lx.\n", name, (unsigned long)output );
+        if (pXRRDestroyMode) pXRRDestroyMode( gdi_display, rr_mode );
+        return None;
+    }
+    TRACE( "Created mode %s (%#lx) for output %#lx.\n", name, (unsigned long)rr_mode, (unsigned long)output );
+    return rr_mode;
+}
+
 static LONG xrandr14_set_current_mode( x11drv_settings_id id, const struct x11drv_mode *full_mode )
 {
     const DEVMODEW *mode = &full_mode->mode;
@@ -1669,6 +1744,7 @@ static LONG xrandr14_set_current_mode( x11drv_settings_id id, const struct x11dr
     Rotation rotation;
     INT output_count;
     RRCrtc crtc = 0;
+    RRMode rr_mode;
     Status status;
 
     assert( sizeof(*full_mode) == sizeof(full_mode->mode) + full_mode->mode.dmDriverExtra );
@@ -1707,6 +1783,12 @@ static LONG xrandr14_set_current_mode( x11drv_settings_id id, const struct x11dr
     }
 
     /* Attached */
+    rr_mode = full_mode->rr_mode;
+    if (!rr_mode && !(rr_mode = xrandr14_create_mode( output, mode )))
+    {
+        WARN( "Requested mode is neither advertised by the host nor creatable.\n" );
+        goto done;
+    }
     if (output_info->crtc)
     {
         crtc = output_info->crtc;
@@ -1741,15 +1823,17 @@ static LONG xrandr14_set_current_mode( x11drv_settings_id id, const struct x11dr
     status = pXRRSetCrtcConfig( gdi_display, screen_resources, crtc, CurrentTime, 0, 0, None,
                                 RR_Rotate_0, NULL, 0 );
     if (status != RRSetConfigSuccess)
-        goto done;
-
+    {
+        /* Some X servers, e.g. Termux-X11, refuse to disable a CRTC. The screen is only ever
+         * enlarged below, so it's still safe to continue with the new mode. */
+        WARN( "Failed to disable CRTC %#lx, status %d. Continuing anyway.\n", (unsigned long)crtc, status );
+    }
     get_screen_size( screen_resources, &screen_width, &screen_height );
     screen_width = max( screen_width, mode->dmPosition.x + mode->dmPelsWidth );
     screen_height = max( screen_height, mode->dmPosition.y + mode->dmPelsHeight );
     set_screen_size( screen_width, screen_height );
-
     status = pXRRSetCrtcConfig( gdi_display, screen_resources, crtc, CurrentTime,
-                                mode->dmPosition.x, mode->dmPosition.y, full_mode->rr_mode,
+                                mode->dmPosition.x, mode->dmPosition.y, rr_mode,
                                 rotation, outputs, output_count );
     if (status == RRSetConfigSuccess)
         ret = DISP_CHANGE_SUCCESSFUL;
@@ -1785,13 +1869,17 @@ void X11DRV_XRandR_Init(void)
     if (X11DRV_check_error() || !ok) return;
 
     TRACE("Found XRandR %d.%d.\n", major, minor);
-
+#ifdef HAVE_XRRGETPROVIDERRESOURCES
+    xrandr_major = major;
+    xrandr_minor = minor;
+#endif
     settings_handler.name = "XRandR 1.0";
     settings_handler.priority = 200;
     settings_handler.get_id = xrandr10_get_id;
     settings_handler.get_modes = xrandr10_get_modes;
     settings_handler.get_current_mode = xrandr10_get_current_mode;
     settings_handler.set_current_mode = xrandr10_set_current_mode;
+    settings_handler.can_create_modes = FALSE;
     X11DRV_Settings_SetHandler( &settings_handler );
 
 #ifdef HAVE_XRRGETPROVIDERRESOURCES
@@ -1849,6 +1937,8 @@ void X11DRV_XRandR_Init(void)
         settings_handler.get_modes = xrandr14_get_modes;
         settings_handler.get_current_mode = xrandr14_get_current_mode;
         settings_handler.set_current_mode = xrandr14_set_current_mode;
+        settings_handler.can_create_modes = (major > 1 || (major == 1 && minor >= 5)) &&
+                                            pXRRCreateMode && pXRRAddOutputMode;
         X11DRV_Settings_SetHandler( &settings_handler );
     }
 #endif

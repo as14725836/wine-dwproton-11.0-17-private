@@ -866,6 +866,9 @@ struct x11drv_settings_handler
      *
      * Return DISP_CHANGE_*, same as ChangeDisplaySettingsExW() return values */
     LONG (*set_current_mode)(x11drv_settings_id id, const struct x11drv_mode *mode);
+    /* If TRUE, set_current_mode() also accepts modes that are not listed by get_modes(),
+     * e.g. modes that the backend is able to create on demand. */
+    BOOL can_create_modes;
 };
 
 #define NEXT_DEVMODEW(mode) ((DEVMODEW *)((char *)((mode) + 1) + (mode)->dmDriverExtra))

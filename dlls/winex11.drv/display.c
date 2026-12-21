@@ -150,6 +150,7 @@ void X11DRV_Settings_Init(void)
     nores_handler.get_modes = nores_get_modes;
     nores_handler.get_current_mode = nores_get_current_mode;
     nores_handler.set_current_mode = nores_set_current_mode;
+    nores_handler.can_create_modes = FALSE;
     X11DRV_Settings_SetHandler(&nores_handler);
 }
 
@@ -201,10 +202,20 @@ static DWORD x11drv_mode_from_devmode( x11drv_settings_id id, DEVMODEW *mode, st
         full->mode.dmFields |= DM_POSITION;
         full->mode.dmPosition = mode->dmPosition;
         memcpy( full->mode.dmDeviceName, mode->dmDeviceName, sizeof(mode->dmDeviceName) );
+        free( modes );
+        return DISP_CHANGE_SUCCESSFUL;
     }
     free( modes );
 
-    return i < count ? DISP_CHANGE_SUCCESSFUL : DISP_CHANGE_BADMODE;
+    /* The requested mode is not advertised by the host, but some backends are able to
+     * create it on demand in set_current_mode() (e.g. XRandR 1.5 mode creation). In that
+     * case the mode is passed to the backend with no host mode attached. */
+    if (!settings_handler.can_create_modes) return DISP_CHANGE_BADMODE;
+
+    memset( full, 0, sizeof(*full) );
+    full->mode = *mode;
+    full->mode.dmDriverExtra = sizeof(*full) - sizeof(full->mode);
+    return DISP_CHANGE_SUCCESSFUL;
 }
 
 /***********************************************************************

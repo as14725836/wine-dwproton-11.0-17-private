@@ -161,6 +161,12 @@ def install(lock, cache):
     run("sudo", "install", "-d", "-m", "1777", CLASSICAL_PREFIX / "tmp")
     run("sudo", "install", "-d", "-m", "755", CLASSICAL_PREFIX / "etc")
     run("sudo", "cp", "-L", "/etc/resolv.conf", CLASSICAL_PREFIX / "etc/resolv.conf")
+    # Termux glibc's current libxml2 provides libxml2.so.16, while the pinned
+    # clang package still records libxml2.so.2. Expose the installed library
+    # under that SONAME; the toolchain check below verifies clang can run.
+    xml2 = PREFIX / "lib/libxml2.so.16"
+    if xml2.exists() and not (PREFIX / "lib/libxml2.so.2").exists():
+        run("sudo", "ln", "-s", "libxml2.so.16", PREFIX / "lib/libxml2.so.2")
     for name in ("bin/clang", "bin/clang++", "bin/ld.lld", "lib/ld-linux-aarch64.so.1", "lib/libc.so.6"):
         if not (PREFIX / name).is_file():
             raise RuntimeError(f"Required extracted file missing: {name}")

@@ -4,7 +4,7 @@
   "prefix": "/data/data/com.termux/files/usr/glibc",
   "index_url": "https://packages.termux.dev/apt/termux-glibc/dists/glibc/stable/binary-aarch64/Packages.gz",
   "index_gzip_sha256": "58969522196387813ad1c23efee7723d08d47abd5eeac11e53c28d16a03cd516",
-  "captured_at_utc": "2026-11-26T00:08:46.589013+00:00",
+  "captured_at_utc": "2026-12-23T19:20:00.000000+00:00",
   "roots": [
     "glibc",
     "clang-glibc",
@@ -23,7 +23,9 @@
     "libjpeg-turbo-glibc",
     "alsa-lib-glibc",
     "dbus-glibc",
-    "libglvnd-glibc"
+    "libglvnd-glibc",
+    "llvm-glibc",
+    "libdrm-glibc"
   ],
   "host_configuration_dependencies": [
     "resolv-conf"

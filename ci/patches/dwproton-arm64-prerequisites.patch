@@ -2008,3 +2008,52 @@ index b4f64f0c9f..6544ed7546 100644
 +#define SERVER_PROTOCOL_VERSION 936
  
  #endif /* __WINE_WINE_SERVER_PROTOCOL_H */
+diff --git a/dlls/kernelbase/memory.c b/dlls/kernelbase/memory.c
+--- a/dlls/kernelbase/memory.c
++++ b/dlls/kernelbase/memory.c
+@@ -445,6 +445,25 @@
+ }
+ 
+ 
++static inline DWORD get_current_stack_pointer(void)
++{
++#if defined(__aarch64__) || defined(_M_ARM64) || defined(__arm64ec__)
++    UINT_PTR sp;
++    __asm__ volatile("mov %0, sp" : "=r" (sp));
++    return (DWORD)sp;
++#elif defined(__x86_64__) || defined(_M_X64)
++    UINT_PTR sp;
++    __asm__ volatile("movq %%rsp,%0" : "=r" (sp));
++    return (DWORD)sp;
++#elif defined(__i386__) || defined(_M_IX86)
++    DWORD sp;
++    __asm__ volatile("movl %%esp,%0" : "=r" (sp));
++    return sp;
++#else
++    return (DWORD)(UINT_PTR)__builtin_frame_address( 0 );
++#endif
++}
++
+ /***********************************************************************
+  *             VirtualAlloc   (kernelbase.@)
+  */
+@@ -455,8 +474,7 @@
+     LPVOID ret;
+     if (va_c <= 40 || (va_c % 500) == 0)
+     {
+-        DWORD va_sp;
+-        __asm__ volatile("movl %%esp,%0" : "=r" (va_sp));
++        DWORD va_sp = get_current_stack_pointer();
+         WINE_MESSAGE( "VA #%d esp %08x ret %p entry %08x addr %p size %x type %x prot %x\n",
+                       va_c, va_sp, __builtin_return_address( 0 ), *(DWORD *)VirtualAlloc,
+                       addr, (DWORD)size, type, protect );
+@@ -666,8 +684,7 @@
+     static LONG vq_count, vq_logged;
+     {
+         static DWORD last_sp;
+-        DWORD sp;
+-        __asm__ volatile("movl %%esp,%0" : "=r" (sp));
++        DWORD sp = get_current_stack_pointer();
+         static UINT_PTR last_vq_ret;
+         UINT_PTR vq_ret = (UINT_PTR)__builtin_return_address( 0 );
+         if (sp != last_sp || vq_ret != last_vq_ret)

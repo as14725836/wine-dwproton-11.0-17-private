@@ -19,7 +19,7 @@ jobs:
       run:
         shell: bash
     env:
-      WINE_COMMIT: 6f1e28b249b073e36b5f68eea42f2631163b091f
+      WINE_COMMIT: 151c4df9e9e2547b0a39644d5c541bac753f7f57
       GLIBC_PREFIX: /data/data/com.termux/files/usr/glibc
       PREFIX: /data/data/com.termux/files/usr
     steps:

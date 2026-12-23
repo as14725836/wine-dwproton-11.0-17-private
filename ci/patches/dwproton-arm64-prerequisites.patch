@@ -2057,3 +2057,52 @@ diff --git a/dlls/kernelbase/memory.c b/dlls/kernelbase/memory.c
          static UINT_PTR last_vq_ret;
          UINT_PTR vq_ret = (UINT_PTR)__builtin_return_address( 0 );
          if (sp != last_sp || vq_ret != last_vq_ret)
+diff --git a/dlls/ntdll/loader.c b/dlls/ntdll/loader.c
+--- a/dlls/ntdll/loader.c
++++ b/dlls/ntdll/loader.c
+@@ -4039,6 +4039,25 @@
+     return NULL;
+ }
+ 
++static inline DWORD get_current_stack_pointer(void)
++{
++#if defined(__aarch64__) || defined(_M_ARM64) || defined(__arm64ec__)
++    UINT_PTR sp;
++    __asm__ volatile("mov %0, sp" : "=r" (sp));
++    return (DWORD)sp;
++#elif defined(__x86_64__) || defined(_M_X64)
++    UINT_PTR sp;
++    __asm__ volatile("movq %%rsp,%0" : "=r" (sp));
++    return (DWORD)sp;
++#elif defined(__i386__) || defined(_M_IX86)
++    DWORD sp;
++    __asm__ volatile("movl %%esp,%0" : "=r" (sp));
++    return sp;
++#else
++    return (DWORD)(UINT_PTR)__builtin_frame_address( 0 );
++#endif
++}
++
+ /******************************************************************
+  *		LdrGetDllFullName (NTDLL.@)
+  */
+@@ -4049,8 +4068,7 @@
+     TRACE( "module %p, name %p.\n", module, name );
+     {
+         static DWORD last_sp;
+-        DWORD sp;
+-        __asm__ volatile("movl %%esp,%0" : "=r" (sp));
++        DWORD sp = get_current_stack_pointer();
+         if (sp != last_sp)
+         {
+             last_sp = sp;
+@@ -4127,8 +4145,7 @@
+             flags, load_path, dll_characteristics, name, base );
+     {
+         static DWORD last_sp;
+-        DWORD sp;
+-        __asm__ volatile("movl %%esp,%0" : "=r" (sp));
++        DWORD sp = get_current_stack_pointer();
+         if (sp != last_sp)
+         {
+             last_sp = sp;

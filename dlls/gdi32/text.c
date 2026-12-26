@@ -926,7 +926,7 @@ HFONT WINAPI CreateFontIndirectW( const LOGFONTW *lf )
 /*************************************************************************
  *           CreateFontA    (GDI32.@)
  */
-HFONT WINAPI CreateFontA( INT height, INT width, INT esc, INT orient, INT weight,
+HFONT WINAPI DECLSPEC_HOTPATCH CreateFontA( INT height, INT width, INT esc, INT orient, INT weight,
                           DWORD italic, DWORD underline, DWORD strikeout,
                           DWORD charset, DWORD outpres, DWORD clippres,
                           DWORD quality, DWORD pitch, const char *name )
@@ -958,7 +958,7 @@ HFONT WINAPI CreateFontA( INT height, INT width, INT esc, INT orient, INT weight
 /*************************************************************************
  *           CreateFontW    (GDI32.@)
  */
-HFONT WINAPI CreateFontW( INT height, INT width, INT esc, INT orient, INT weight,
+HFONT WINAPI DECLSPEC_HOTPATCH CreateFontW( INT height, INT width, INT esc, INT orient, INT weight,
                           DWORD italic, DWORD underline, DWORD strikeout,
                           DWORD charset, DWORD outpres, DWORD clippres,
                           DWORD quality, DWORD pitch, const WCHAR *name )

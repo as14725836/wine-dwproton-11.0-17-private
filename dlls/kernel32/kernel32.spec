@@ -1615,7 +1615,10 @@
 @ stdcall -import VirtualFree(ptr long long)
 @ stdcall -import VirtualFreeEx(long ptr long long)
 @ stdcall -import VirtualLock(ptr long)
-@ stdcall -import VirtualProtect(ptr long long ptr)
+# Keep VirtualProtect callable while an i386 client temporarily makes a
+# kernel32 import thunk page writable and non-executable for patching.
+@ stdcall -arch=i386 VirtualProtect(ptr long long ptr) kernelbase.VirtualProtect
+@ stdcall -arch=!i386 -import VirtualProtect(ptr long long ptr)
 @ stdcall -import VirtualProtectEx(long ptr long long ptr)
 @ stdcall -import VirtualQuery(ptr ptr long)
 @ stdcall -import VirtualQueryEx(long ptr ptr long)

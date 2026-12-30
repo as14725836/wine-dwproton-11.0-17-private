@@ -788,7 +788,12 @@ static bool amt_from_wg_format_video_mpeg1(AM_MEDIA_TYPE *mt, const struct wg_fo
     uint32_t frame_time;
     DWORD size;
 
-    size = offsetof(MPEG1VIDEOINFO, bSequenceHeader) + format->u.video.codec_data_len;
+    /* DirectShow / mfplat require a complete MPEG1VIDEOINFO even when
+     * GStreamer supplies no sequence header (e.g. MPEG-1 PS video_e0).
+     * Pad the format block to at least sizeof(MPEG1VIDEOINFO) so the
+     * MPEG video decoder accepts the compressed media type. */
+    size = max(sizeof(MPEG1VIDEOINFO),
+            offsetof(MPEG1VIDEOINFO, bSequenceHeader) + format->u.video.codec_data_len);
     if (!(video_format = CoTaskMemAlloc(size)))
         return false;
 

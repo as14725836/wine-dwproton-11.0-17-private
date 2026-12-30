@@ -1404,6 +1404,18 @@ static bool stream_create_post_processing_elements(GstPad *pad, struct wg_parser
         if (!link_src_to_element(pad, first) || !link_element_to_sink(last, stream->my_sink))
             return false;
     }
+    else if (!strcmp(name, "video/mpeg") && parser->output_compressed)
+    {
+        /* Compressed MPEG output from the demuxer has no width/height or
+         * sequence header yet. Parse it so the splitter can expose valid
+         * MPEG1VIDEOINFO dimensions to the decoder and VMR9. */
+        if (!(element = create_element("mpegvideoparse", "bad"))
+                || !append_element(parser->container, element, &first, &last))
+            return false;
+
+        if (!link_src_to_element(pad, first) || !link_element_to_sink(last, stream->my_sink))
+            return false;
+    }
     else
     {
         return link_src_to_sink(pad, stream->my_sink);

@@ -1573,6 +1573,22 @@ static HRESULT WINAPI VMR9SurfaceAllocatorNotify_AllocateSurfaceHelper(IVMRSurfa
     if ((allocinfo->dwFlags & VMR9AllocFlag_TextureSurface)
             && (allocinfo->dwFlags & VMR9AllocFlag_OffscreenSurface))
     {
+        /* Some allocators pass both flags for RGB24/RGB32/RGB555/RGB565
+         * (see allocate_surfaces()). Try texture surfaces first, then fall
+         * back to offscreen surfaces instead of rejecting the media type. */
+        DWORD flags = allocinfo->dwFlags;
+        HRESULT hr;
+
+        allocinfo->dwFlags = VMR9AllocFlag_TextureSurface;
+        hr = VMR9SurfaceAllocatorNotify_AllocateSurfaceHelper(iface, allocinfo, numbuffers, surface);
+        if (SUCCEEDED(hr))
+            return hr;
+
+        allocinfo->dwFlags = flags & ~VMR9AllocFlag_TextureSurface;
+        if (allocinfo->dwFlags & VMR9AllocFlag_OffscreenSurface)
+            return VMR9SurfaceAllocatorNotify_AllocateSurfaceHelper(iface, allocinfo, numbuffers, surface);
+
+        allocinfo->dwFlags = flags;
         WARN("Invalid flags specified; returning E_INVALIDARG.\n");
         return E_INVALIDARG;
     }

@@ -1615,9 +1615,13 @@
 @ stdcall -import VirtualFree(ptr long long)
 @ stdcall -import VirtualFreeEx(long ptr long long)
 @ stdcall -import VirtualLock(ptr long)
-# Keep VirtualProtect callable while an i386 client temporarily makes a
-# kernel32 import thunk page writable and non-executable for patching.
-@ stdcall -arch=i386 VirtualProtect(ptr long long ptr) kernelbase.VirtualProtect
+# Keep VirtualProtect a real kernel32 code address on i386: some clients walk
+# the kernel32 export table themselves and call the EAT value directly, which
+# cannot work for a forwarded export (the EAT points at a string in .edata).
+# The implementation lives in a page of its own so that a client which
+# temporarily makes an import thunk page writable and non-executable can still
+# call VirtualProtect to restore the protection.
+@ stdcall -arch=i386 VirtualProtect(ptr long long ptr) VirtualProtect_i386
 @ stdcall -arch=!i386 -import VirtualProtect(ptr long long ptr)
 @ stdcall -import VirtualProtectEx(long ptr long long ptr)
 @ stdcall -import VirtualQuery(ptr ptr long)

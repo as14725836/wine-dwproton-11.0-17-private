@@ -365,3 +365,24 @@ LPWSTR WINAPI lstrcpyW( LPWSTR dst, LPCWSTR src )
     __ENDTRY
     return dst;
 }
+
+#ifdef __i386__
+/***********************************************************************
+ *           VirtualProtect_i386   (KERNEL32.@)
+ *
+ * i386 entry point for VirtualProtect. The export has to stay a real code
+ * address in kernel32 (clients that walk the export table themselves call
+ * the EAT value directly and cannot follow a forwarder), and the code is
+ * placed in a page of its own so that a client which temporarily makes an
+ * import thunk page writable and non-executable can still call it.
+ */
+__attribute__((aligned(4096)))
+BOOL WINAPI DECLSPEC_HOTPATCH VirtualProtect_i386( void *addr, SIZE_T size, DWORD new_prot,
+                                                   DWORD *old_prot )
+{
+    NTSTATUS status = NtProtectVirtualMemory( GetCurrentProcess(), &addr, &size, new_prot,
+                                              (ULONG *)old_prot );
+    if (status) SetLastError( RtlNtStatusToDosError( status ) );
+    return !status;
+}
+#endif

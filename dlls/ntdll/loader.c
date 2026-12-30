@@ -85,6 +85,7 @@ unixlib_handle_t __wine_unixlib_handle = 0;
 const WCHAR windows_dir[] = L"C:\\windows";
 /* system directory with trailing backslash */
 static const WCHAR system_dir[] = L"C:\\windows\\system32\\";
+static const WCHAR syswow64_dir[] = L"C:\\windows\\syswow64\\";
 
 /* system search path */
 static const WCHAR system_path[] = L"C:\\windows\\system32;C:\\windows\\system;C:\\windows;C:\\Program Files (x86)\\Steam";
@@ -595,10 +596,12 @@ static ULONG hash_basename( const UNICODE_STRING *basename )
 /* build NT name for dll in system directory */
 static void build_sysdir_nt_name( const WCHAR *name, UNICODE_STRING *nt_name )
 {
-    nt_name->Length = (4 + wcslen(system_dir) + wcslen(name)) * sizeof(WCHAR);
+    const WCHAR *dir = NtCurrentTeb()->WowTebOffset ? syswow64_dir : system_dir;
+
+    nt_name->Length = (4 + wcslen(dir) + wcslen(name)) * sizeof(WCHAR);
     nt_name->Buffer = RtlAllocateHeap( GetProcessHeap(), 0, nt_name->Length + sizeof(WCHAR) );
     wcscpy( nt_name->Buffer, L"\\??\\" );
-    wcscat( nt_name->Buffer, system_dir );
+    wcscat( nt_name->Buffer, dir );
     wcscat( nt_name->Buffer, name );
 }
 

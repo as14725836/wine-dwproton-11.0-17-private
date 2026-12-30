@@ -27,6 +27,23 @@
 WINE_DEFAULT_DEBUG_CHANNEL(quartz);
 WINE_DECLARE_DEBUG_CHANNEL(winediag);
 
+static bool mpeg1_sequence_dimensions(const BYTE *data, DWORD size, DWORD *width, DWORD *height)
+{
+    unsigned int i;
+
+    for (i = 0; i + 7 <= size; ++i)
+    {
+        if (data[i] == 0x00 && data[i + 1] == 0x00 && data[i + 2] == 0x01
+                && data[i + 3] == 0xb3)
+        {
+            *width = ((DWORD)data[i + 4] << 4) | (data[i + 5] >> 4);
+            *height = ((DWORD)(data[i + 5] & 0x0f) << 8) | data[i + 6];
+            return *width && *height;
+        }
+    }
+    return false;
+}
+
 struct transform
 {
     struct strmbase_filter filter;
@@ -911,6 +928,7 @@ static HRESULT mpeg_video_codec_source_get_media_type(struct transform *filter, 
     const MPEG1VIDEOINFO *input_format = (MPEG1VIDEOINFO*)filter->sink.pin.mt.pbFormat;
     struct wg_format wg_format = {};
     VIDEOINFO *video_format;
+    DWORD width, height, seq_width, seq_height;
 
     if (!filter->sink.pin.peer)
         return VFW_S_NO_MORE_ITEMS;
@@ -919,10 +937,21 @@ static HRESULT mpeg_video_codec_source_get_media_type(struct transform *filter, 
         return VFW_S_NO_MORE_ITEMS;
 
     input_format = (MPEG1VIDEOINFO*)filter->sink.pin.mt.pbFormat;
+    width = input_format->hdr.bmiHeader.biWidth;
+    height = input_format->hdr.bmiHeader.biHeight;
+    if ((!width || !height) && input_format->cbSequenceHeader
+            && filter->sink.pin.mt.cbFormat >= offsetof(MPEG1VIDEOINFO, bSequenceHeader)
+            && input_format->cbSequenceHeader <= filter->sink.pin.mt.cbFormat - offsetof(MPEG1VIDEOINFO, bSequenceHeader)
+            && mpeg1_sequence_dimensions(input_format->bSequenceHeader,
+                    input_format->cbSequenceHeader, &seq_width, &seq_height))
+    {
+        if (!width) width = seq_width;
+        if (!height) height = seq_height;
+    }
     wg_format.major_type = WG_MAJOR_TYPE_VIDEO;
     wg_format.u.video.format = formats[index];
-    wg_format.u.video.width = input_format->hdr.bmiHeader.biWidth;
-    wg_format.u.video.height = input_format->hdr.bmiHeader.biHeight;
+    wg_format.u.video.width = width;
+    wg_format.u.video.height = height;
     wg_format.u.video.fps_n = 10000000;
     wg_format.u.video.fps_d = input_format->hdr.AvgTimePerFrame;
     if (!amt_from_wg_format(mt, &wg_format, false))

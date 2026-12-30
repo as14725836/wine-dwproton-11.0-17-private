@@ -782,11 +782,28 @@ static bool amt_from_wg_format_video_wmv(AM_MEDIA_TYPE *mt, const struct wg_form
     return true;
 }
 
+static bool mpeg1_sequence_dimensions(const BYTE *data, DWORD size, DWORD *width, DWORD *height)
+{
+    unsigned int i;
+
+    for (i = 0; i + 7 <= size; ++i)
+    {
+        if (data[i] == 0x00 && data[i + 1] == 0x00 && data[i + 2] == 0x01
+                && data[i + 3] == 0xb3)
+        {
+            *width = ((DWORD)data[i + 4] << 4) | (data[i + 5] >> 4);
+            *height = ((DWORD)(data[i + 5] & 0x0f) << 8) | data[i + 6];
+            return *width && *height;
+        }
+    }
+    return false;
+}
+
 static bool amt_from_wg_format_video_mpeg1(AM_MEDIA_TYPE *mt, const struct wg_format *format)
 {
     MPEG1VIDEOINFO *video_format;
     uint32_t frame_time;
-    DWORD size;
+    DWORD size, width, height, seq_width, seq_height;
 
     /* DirectShow / mfplat require a complete MPEG1VIDEOINFO even when
      * GStreamer supplies no sequence header (e.g. MPEG-1 PS video_e0).
@@ -808,9 +825,17 @@ static bool amt_from_wg_format_video_mpeg1(AM_MEDIA_TYPE *mt, const struct wg_fo
     memset(video_format, 0, size);
     if ((frame_time = MulDiv(10000000, format->u.video.fps_d, format->u.video.fps_n)) != -1)
         video_format->hdr.AvgTimePerFrame = frame_time;
+    width = format->u.video.width;
+    height = format->u.video.height;
+    if ((!width || !height) && mpeg1_sequence_dimensions(format->u.video.codec_data,
+            format->u.video.codec_data_len, &seq_width, &seq_height))
+    {
+        if (!width) width = seq_width;
+        if (!height) height = seq_height;
+    }
     video_format->hdr.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-    video_format->hdr.bmiHeader.biWidth = format->u.video.width;
-    video_format->hdr.bmiHeader.biHeight = format->u.video.height;
+    video_format->hdr.bmiHeader.biWidth = width;
+    video_format->hdr.bmiHeader.biHeight = height;
     video_format->hdr.bmiHeader.biPlanes = 1;
     video_format->hdr.bmiHeader.biBitCount = 12;
     video_format->hdr.bmiHeader.biCompression = mt->subtype.Data1;
@@ -1222,6 +1247,18 @@ static bool amt_to_wg_format_video_mpeg1(const AM_MEDIA_TYPE *mt, struct wg_form
     format->major_type = WG_MAJOR_TYPE_VIDEO_MPEG1;
     format->u.video.width = video_format->hdr.bmiHeader.biWidth;
     format->u.video.height = video_format->hdr.bmiHeader.biHeight;
+    if ((!format->u.video.width || !format->u.video.height)
+            && video_format->cbSequenceHeader
+            && video_format->cbSequenceHeader <= mt->cbFormat - offsetof(MPEG1VIDEOINFO, bSequenceHeader))
+    {
+        DWORD width, height;
+        if (mpeg1_sequence_dimensions(video_format->bSequenceHeader,
+                video_format->cbSequenceHeader, &width, &height))
+        {
+            if (!format->u.video.width) format->u.video.width = width;
+            if (!format->u.video.height) format->u.video.height = height;
+        }
+    }
     format->u.video.fps_n = 10000000;
     format->u.video.fps_d = video_format->hdr.AvgTimePerFrame;
 

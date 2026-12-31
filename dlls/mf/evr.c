@@ -66,6 +66,7 @@ struct video_stream
     unsigned int id;
     unsigned int flags;
     unsigned int preroll_count;
+    unsigned int late_skips;
     struct video_renderer *parent;
     IMFMediaEventQueue *event_queue;
     IMFVideoSampleAllocator *allocator;
@@ -419,6 +420,30 @@ static HRESULT WINAPI video_stream_sink_GetMediaTypeHandler(IMFStreamSink *iface
     return S_OK;
 }
 
+/* Catch up before the synchronous mixer performs CPU conversion and upload.
+ * Bound consecutive skips so a clock discontinuity cannot blank the stream. */
+static BOOL video_stream_skip_late_sample(struct video_stream *stream, IMFSample *sample, LONGLONG timestamp)
+{
+    LONGLONG now, duration;
+
+    if (!stream->id && stream->parent->stream_count == 1 && (stream->flags & EVR_STREAM_STARTED)
+            && !(stream->flags & EVR_STREAM_PREROLLING) && stream->parent->state == EVR_STATE_RUNNING
+            && stream->late_skips < 4 && timestamp >= 0
+            && SUCCEEDED(IMFSample_GetSampleDuration(sample, &duration)) && duration > 0
+            && duration <= MFCLOCK_FREQUENCY_HNS / 10
+            && SUCCEEDED(IMFPresentationClock_GetTime(stream->parent->clock, &now))
+            && now > timestamp && now - timestamp > max(2 * duration, MFCLOCK_FREQUENCY_HNS / 20)
+            && SUCCEEDED(IMFMediaEventQueue_QueueEventParamVar(stream->event_queue,
+                    MEStreamSinkRequestSample, &GUID_NULL, S_OK, NULL)))
+    {
+        if (!stream->late_skips) TRACE("Skipping late EVR sample at %s.\n", debugstr_time(timestamp));
+        ++stream->late_skips;
+        return TRUE;
+    }
+    stream->late_skips = 0;
+    return FALSE;
+}
+
 static HRESULT WINAPI video_stream_sink_ProcessSample(IMFStreamSink *iface, IMFSample *sample)
 {
     struct video_stream *stream = impl_from_IMFStreamSink(iface);
@@ -448,6 +473,12 @@ static HRESULT WINAPI video_stream_sink_ProcessSample(IMFStreamSink *iface, IMFS
     }
     else if (stream->parent->state == EVR_STATE_RUNNING || stream->flags & EVR_STREAM_PREROLLING)
     {
+        if (video_stream_skip_late_sample(stream, sample, timestamp))
+        {
+            LeaveCriticalSection(&stream->cs);
+            return S_OK;
+        }
+
         if (!(stream->flags & EVR_STREAM_STARTED))
         {
             IMFTransform_ProcessMessage(stream->parent->mixer, MFT_MESSAGE_NOTIFY_START_OF_STREAM, stream->id);
@@ -513,6 +544,7 @@ static void video_stream_end_of_stream(struct video_stream *stream)
         return;
 
     IMFTransform_ProcessMessage(stream->parent->mixer, MFT_MESSAGE_NOTIFY_END_OF_STREAM, stream->id);
+    stream->late_skips = 0;
     stream->flags &= ~EVR_STREAM_STARTED;
 }
 
@@ -546,6 +578,7 @@ static HRESULT WINAPI video_stream_sink_Flush(IMFStreamSink *iface)
     TRACE("%p.\n", iface);
 
     EnterCriticalSection(&stream->cs);
+    stream->late_skips = 0;
     if (!stream->parent)
         hr = MF_E_STREAMSINK_REMOVED;
     else if (SUCCEEDED(hr = IMFTransform_ProcessMessage(stream->parent->mixer, MFT_MESSAGE_COMMAND_FLUSH, 0)))

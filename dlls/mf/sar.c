@@ -100,6 +100,7 @@ struct audio_renderer
     MFWORKITEM_KEY buffer_ready_key;
     unsigned int frame_size;
     unsigned int queued_frames;
+    unsigned int pending_samples;
     unsigned int max_frames;
     struct list queue;
     unsigned int flags;
@@ -273,6 +274,7 @@ static void audio_renderer_release_audio_client(struct audio_renderer *renderer)
     if (renderer->audio_clock)
         IAudioClock_Release(renderer->audio_clock);
     renderer->audio_clock = NULL;
+    renderer->pending_samples = 0;
     renderer->flags &= ~SAR_PREROLLED;
 }
 
@@ -513,16 +515,34 @@ static const IMFMediaSinkVtbl audio_renderer_sink_vtbl =
     audio_renderer_sink_Shutdown,
 };
 
+/* Called under renderer->cs. Count only requests accepted by the queue. */
+static void audio_renderer_request_ahead(struct audio_renderer *renderer, unsigned int limit)
+{
+    while (!(renderer->flags & SAR_SHUT_DOWN) && renderer->pending_samples < limit)
+    {
+        if (FAILED(IMFMediaEventQueue_QueueEventParamVar(renderer->stream_event_queue,
+                MEStreamSinkRequestSample, &GUID_NULL, S_OK, NULL)))
+            break;
+        ++renderer->pending_samples;
+    }
+}
+
+static void audio_renderer_refill_window(struct audio_renderer *renderer)
+{
+    /* Allow several audio packets per video callback, with less read-ahead near capacity. */
+    if (renderer->clock_state == MFCLOCK_STATE_RUNNING && renderer->rate != 0.0f && renderer->queued_frames < renderer->max_frames)
+        audio_renderer_request_ahead(renderer, renderer->queued_frames < renderer->max_frames / 2 ? 4 : 1);
+}
+
 static void audio_renderer_preroll(struct audio_renderer *renderer)
 {
-    unsigned int i;
-
-    if (renderer->flags & SAR_PREROLLED || renderer->rate == 0.0f)
-        return;
-
-    for (i = 0; i < 2; ++i)
-        IMFMediaEventQueue_QueueEventParamVar(renderer->stream_event_queue, MEStreamSinkRequestSample, &GUID_NULL, S_OK, NULL);
-    renderer->flags |= SAR_PREROLLED;
+    EnterCriticalSection(&renderer->cs);
+    if (!(renderer->flags & (SAR_PREROLLED | SAR_SHUT_DOWN)) && renderer->rate != 0.0f)
+    {
+        audio_renderer_request_ahead(renderer, 2);
+        renderer->flags |= SAR_PREROLLED;
+    }
+    LeaveCriticalSection(&renderer->cs);
 }
 
 static HRESULT WINAPI audio_renderer_preroll_QueryInterface(IMFMediaSinkPreroll *iface, REFIID riid, void **obj)
@@ -710,6 +730,7 @@ static HRESULT WINAPI audio_renderer_clock_sink_OnClockStop(IMFClockStateSink *i
             else
                 WARN("Failed to stop audio client, hr %#lx.\n", hr);
             renderer->clock_state = MFCLOCK_STATE_STOPPED;
+            renderer->pending_samples = 0;
             renderer->flags &= ~SAR_PREROLLED;
         }
     }
@@ -1585,14 +1606,10 @@ static HRESULT WINAPI audio_renderer_stream_ProcessSample(IMFStreamSink *iface, 
     {
         if (renderer->clock_state == MFCLOCK_STATE_RUNNING)
             hr = stream_queue_sample(renderer, sample);
-        renderer->flags &= ~SAR_SAMPLE_REQUESTED;
-
-        if (renderer->queued_frames < renderer->max_frames && renderer->clock_state == MFCLOCK_STATE_RUNNING)
-        {
-            IMFMediaEventQueue_QueueEventParamVar(renderer->stream_event_queue, MEStreamSinkRequestSample,
-                    &GUID_NULL, S_OK, NULL);
-            renderer->flags |= SAR_SAMPLE_REQUESTED;
-        }
+        if (renderer->pending_samples)
+            --renderer->pending_samples;
+        if (SUCCEEDED(hr))
+            audio_renderer_refill_window(renderer);
     }
 
     LeaveCriticalSection(&renderer->cs);
@@ -1665,6 +1682,7 @@ static HRESULT WINAPI audio_renderer_stream_Flush(IMFStreamSink *iface)
             release_pending_object(obj);
         }
         renderer->queued_frames = 0;
+    renderer->pending_samples = 0;
         if (renderer->audio_client)
         {
             if (SUCCEEDED(hr = IAudioClient_Reset(renderer->audio_client)))
@@ -2151,17 +2169,7 @@ static void audio_renderer_render(struct audio_renderer *renderer, IMFAsyncResul
         release_pending_object(obj);
     }
 
-    /* Refill the software queue while the audio client still has data to play.
-     * Waiting for an empty queue leaves only the device padding to cover the
-     * asynchronous sample request and decoding latency. */
-    if (renderer->clock_state == MFCLOCK_STATE_RUNNING &&
-            renderer->queued_frames < renderer->max_frames &&
-            !(renderer->flags & SAR_SAMPLE_REQUESTED))
-    {
-        if (SUCCEEDED(IMFMediaEventQueue_QueueEventParamVar(renderer->stream_event_queue,
-                MEStreamSinkRequestSample, &GUID_NULL, S_OK, NULL)))
-            renderer->flags |= SAR_SAMPLE_REQUESTED;
-    }
+    audio_renderer_refill_window(renderer);
 
     if (list_empty(&renderer->queue) && (renderer->flags & SAR_ADDING_SILENCE))
         audio_renderer_render_silence(renderer);

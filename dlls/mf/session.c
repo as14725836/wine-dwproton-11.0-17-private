@@ -216,6 +216,7 @@ struct topo_node
         struct
         {
             unsigned int requests;
+            BOOL waiting_for_allocator;
             IMFVideoSampleAllocatorNotify notify_cb;
             IMFVideoSampleAllocator *allocator;
             IMFVideoSampleAllocatorCallback *allocator_cb;
@@ -1122,6 +1123,7 @@ static void session_flush_sinks(struct media_session *session)
     {
         if (node->type == MF_TOPOLOGY_OUTPUT_NODE)
         {
+            node->u.sink.waiting_for_allocator = FALSE;
             if (node->u.sink.requests)
             {
                 node->u.sink.requests--; /* session_request_sample will increment this back */
@@ -1139,7 +1141,10 @@ static void session_flush_nodes(struct media_session *session)
     LIST_FOR_EACH_ENTRY(node, &session->presentation.nodes, struct topo_node, entry)
     {
         if (node->type == MF_TOPOLOGY_OUTPUT_NODE)
+        {
+            node->u.sink.waiting_for_allocator = FALSE;
             IMFStreamSink_Flush(node->object.sink_stream);
+        }
         else
             session_flush_transform_node(node);
     }
@@ -3047,8 +3052,13 @@ static HRESULT WINAPI session_sa_ready_callback_Invoke(IMFAsyncCallback *iface, 
     {
         if (!(up_node = session_get_topo_node_input(session, topo_node, 0, &output)))
             WARN("Failed to node %p/%u input\n", topo_node, 0);
-        else
+        else if (topo_node->u.sink.waiting_for_allocator)
+        {
+            /* ProcessOutput also returns the sample when it needs more input.
+             * Consume a real allocator stall only once, under the session lock. */
+            topo_node->u.sink.waiting_for_allocator = FALSE;
             session_deliver_pending_samples(session, up_node);
+        }
     }
 
     LeaveCriticalSection(&session->cs);
@@ -3631,6 +3641,7 @@ static HRESULT transform_get_external_output_sample(const struct media_session *
     if (topo_node->type == MF_TOPOLOGY_OUTPUT_NODE && topo_node->u.sink.allocator)
     {
         hr = IMFVideoSampleAllocator_AllocateSample(topo_node->u.sink.allocator, sample);
+        topo_node->u.sink.waiting_for_allocator = hr == MF_E_SAMPLEALLOCATOR_EMPTY;
     }
     else
     {
@@ -4091,6 +4102,7 @@ static HRESULT session_handle_format_change(struct media_session *session, struc
 
             if (SUCCEEDED(hr) && topo_node->u.sink.allocator)
             {
+                topo_node->u.sink.waiting_for_allocator = FALSE;
                 if (SUCCEEDED(hr = IMFVideoSampleAllocator_UninitializeSampleAllocator(topo_node->u.sink.allocator)))
                     hr = IMFVideoSampleAllocator_InitializeSampleAllocator(topo_node->u.sink.allocator, 4, media_type);
             }

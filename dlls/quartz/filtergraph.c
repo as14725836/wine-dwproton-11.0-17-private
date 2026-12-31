@@ -1319,7 +1319,11 @@ static HRESULT autoplug(struct filter_graph *graph, IPin *source, IPin *sink,
         /* If direct connection succeeded, we should propagate that return value.
          * If it returned VFW_E_NOT_CONNECTED or VFW_E_NO_AUDIO_HARDWARE, then don't
          * even bother trying intermediate filters, since they won't succeed. */
-        if (SUCCEEDED(hr) || hr == VFW_E_NOT_CONNECTED || hr == VFW_E_NO_AUDIO_HARDWARE)
+        /* Report an already connected pin without autoplugging. Native Connect() returns VFW_E_ALREADY_CONNECTED
+         * when the requested pin is already connected; games rely on that
+         * code to stop their connection retry loop. */
+        if (SUCCEEDED(hr) || hr == VFW_E_NOT_CONNECTED || hr == VFW_E_NO_AUDIO_HARDWARE
+                || (hr == VFW_E_ALREADY_CONNECTED && !recursion_depth))
             return hr;
     }
 

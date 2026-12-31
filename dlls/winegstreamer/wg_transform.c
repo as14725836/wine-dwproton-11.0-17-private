@@ -714,9 +714,18 @@ static bool transform_create_decoder_elements(struct wg_transform *transform,
         if (height && height <= 576)
             colorimetry = "bt601";
 
-        if ((capsfilter = create_element("capsfilter", "good")))
+        /* Decoders such as avdec_mpeg2video emit fixed I420 caps carrying an
+         * unknown colorimetry. A capsfilter would reject those caps before
+         * videoconvert gets a chance to convert them, so use a capssetter for
+         * compressed MPEG video instead. */
+        if ((capsfilter = create_element(!strcmp(input_mime, "video/mpeg") ? "capssetter" : "capsfilter", "good")))
         {
-            GstCaps *colorimetry_caps = gst_caps_new_simple("video/x-raw", "colorimetry",
+            GstCaps *colorimetry_caps;
+
+            if (!strcmp(input_mime, "video/mpeg"))
+                gst_util_set_object_arg(G_OBJECT(capsfilter), "join", "true");
+
+            colorimetry_caps = gst_caps_new_simple("video/x-raw", "colorimetry",
                     G_TYPE_STRING, colorimetry, NULL);
 
             if (colorimetry_caps)
